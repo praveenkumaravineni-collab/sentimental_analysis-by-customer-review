@@ -1,0 +1,101 @@
+{
+  "entities": {
+    "Review": {
+      "title": "Review",
+      "description": "A customer review analyzed with sentiment classification and linguistic nuances",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Author UID or guest identifier"
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Display name or handle of reviewer"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Raw review text"
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star rating 1 to 5"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Product or feedback category"
+        },
+        "sentiment": {
+          "type": "string",
+          "enum": ["positive", "neutral", "negative"],
+          "description": "Predicted sentiment category"
+        },
+        "confidence": {
+          "type": "number",
+          "description": "Confidence probability score"
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Model used for primary inference"
+        },
+        "linguisticFlags": {
+          "type": "array",
+          "description": "Detected linguistic nuances like sarcasm, negation, contrastive"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp of creation"
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Origin product URL for extracted reviews"
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Product title extracted from URL"
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["url", "input"],
+          "description": "Indicates whether the review was extracted from a URL or entered via manual/batch input"
+        }
+      },
+      "required": ["userId", "text", "rating", "category", "sentiment", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile for Sentix NLP Studio",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "phoneNumber": { "type": "string", "maxLength": 32 },
+        "provider": { "type": "string", "enum": ["email", "phone", "google", "guest"] },
+        "lastLoginAt": { "type": "string" }
+      },
+      "required": ["uid", "provider"]
+    }
+  },
+  "firestore": {
+    "/reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Collection of manual and batch input customer reviews analyzed by Sentix Studio"
+    },
+    "/url_reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Dedicated collection for reviews extracted from live product URLs"
+    },
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Collection of authenticated user profiles"
+    }
+  }
+}

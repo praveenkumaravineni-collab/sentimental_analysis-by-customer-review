@@ -1,0 +1,6 @@
+{
+  "name": "Sentix NLP Studio",
+  "description": "Production-grade Real-Time Sentiment Analysis & Customer Review Intelligence Platform comparing TF-IDF and DistilBERT with token attribution heatmaps, temporal analytics, and 3D spatial visualizer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
