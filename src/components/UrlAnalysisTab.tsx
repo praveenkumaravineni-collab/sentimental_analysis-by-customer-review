@@ -1419,8 +1419,8 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                   Showing {reviewsToShow.length} of {filteredReviews.length} reviews
                 </span>
                 {filteredReviews.length !== extractionResult.analyzedReviews.length && (
-                  <span className="text-[11px] text-slate-500">
-                    (filtered from {extractionResult.analyzedReviews.length} total)
+                  <span className="text-[11px] text-slate-400">
+                    (filtered by {sentimentFilter !== 'all' ? sentimentFilter.toUpperCase() : 'search/aspect'} from {extractionResult.analyzedReviews.length} total)
                   </span>
                 )}
               </div>
@@ -1446,6 +1446,45 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Active Sentiment Filter Banner */}
+            {sentimentFilter !== 'all' && (
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-950/90 text-xs">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      sentimentFilter === 'positive'
+                        ? 'bg-emerald-400 animate-pulse'
+                        : sentimentFilter === 'negative'
+                        ? 'bg-rose-400 animate-pulse'
+                        : 'bg-slate-400'
+                    }`}
+                  />
+                  <span className="text-slate-300">
+                    Currently viewing only{' '}
+                    <strong
+                      className={
+                        sentimentFilter === 'positive'
+                          ? 'text-emerald-400 uppercase'
+                          : sentimentFilter === 'negative'
+                          ? 'text-rose-400 uppercase'
+                          : 'text-slate-200 uppercase'
+                      }
+                    >
+                      {sentimentFilter} reviews
+                    </strong>{' '}
+                    ({filteredReviews.length} customer reviews match)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSentimentFilter('all')}
+                  className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline cursor-pointer"
+                >
+                  Clear filter (View All {extractionResult.analyzedReviews.length})
+                </button>
+              </div>
+            )}
 
             {/* Individual Reviews List */}
             <div className="space-y-4">

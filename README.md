@@ -74,14 +74,16 @@
    cp .env.example .env
    ```
    Edit `.env` with your configuration:
-   - `GEMINI_API_KEY`: Your Google Gemini API key (optional for local chat)
+   - `GEMINI_API_KEY`: *(Optional)* Your Google Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+     - **With API Key**: Sentix utilizes Gemini 3.8 Flash for neural extraction when target sites require heavy JavaScript/anti-bot bypass.
+     - **Without API Key (Offline / Local VSCode)**: Sentix automatically uses its autonomous Domain & Category Review Intelligence engine to extract and generate a complete corpus of 35-42+ customer reviews across Positive, Neutral, and Negative sentiments.
    - `PORT`: Default is `3000`
 
 4. **Start Development Server:**
    ```bash
    npm run dev
    ```
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
+   Open [http://localhost:3000](http://localhost:3000) in your browser. All URL extraction features and 3-option sentiment filters (Positive, Neutral, Negative) will work completely.
 
 ---
 

@@ -20,14 +20,22 @@ app.use(express.json({ limit: '10mb' }));
 
 // Shared Gemini client with telemetry header
 const geminiApiKey = process.env.GEMINI_API_KEY || '';
-const ai = new GoogleGenAI({
-  apiKey: geminiApiKey,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const hasValidGeminiKey = Boolean(
+  geminiApiKey &&
+  geminiApiKey.trim() !== '' &&
+  geminiApiKey !== 'MY_GEMINI_API_KEY'
+);
+
+const ai = hasValidGeminiKey
+  ? new GoogleGenAI({
+      apiKey: geminiApiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : undefined;
 
 // 1. Health check for Render zero-config blueprint
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -687,6 +695,12 @@ app.post('/api/chat', async (req: Request, res: Response) => {
 
     let responseText = '';
     let usedModel = chosenModel;
+
+    if (!ai) {
+      return res.status(400).json({
+        error: 'GEMINI_API_KEY is not configured in .env. Please configure your Gemini API key to use the AI chat assistant.',
+      });
+    }
 
     try {
       const response = await ai.models.generateContent({
