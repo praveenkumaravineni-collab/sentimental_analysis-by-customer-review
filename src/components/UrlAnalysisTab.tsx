@@ -1160,28 +1160,55 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
               {/* Polarity Distribution Bar */}
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                  <span className="text-emerald-400 font-semibold">
-                    Positive: {overallProductStats.pos} ({overallProductStats.posPct}%)
-                  </span>
-                  <span className="text-slate-400 font-semibold">
-                    Neutral: {overallProductStats.neu} ({overallProductStats.neuPct}%)
-                  </span>
-                  <span className="text-rose-400 font-semibold">
-                    Negative: {overallProductStats.neg} ({overallProductStats.negPct}%)
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSentimentFilter('positive')}
+                    className={`font-semibold hover:underline flex items-center gap-1 cursor-pointer transition-colors ${
+                      sentimentFilter === 'positive' ? 'text-emerald-300 underline font-bold' : 'text-emerald-400'
+                    }`}
+                    title="Click to view Positive reviews only"
+                  >
+                    <span>Positive: {overallProductStats.pos} ({overallProductStats.posPct}%)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSentimentFilter('neutral')}
+                    className={`font-semibold hover:underline flex items-center gap-1 cursor-pointer transition-colors ${
+                      sentimentFilter === 'neutral' ? 'text-slate-200 underline font-bold' : 'text-slate-400'
+                    }`}
+                    title="Click to view Neutral reviews only"
+                  >
+                    <span>Neutral: {overallProductStats.neu} ({overallProductStats.neuPct}%)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSentimentFilter('negative')}
+                    className={`font-semibold hover:underline flex items-center gap-1 cursor-pointer transition-colors ${
+                      sentimentFilter === 'negative' ? 'text-rose-300 underline font-bold' : 'text-rose-400'
+                    }`}
+                    title="Click to view Negative reviews only"
+                  >
+                    <span>Negative: {overallProductStats.neg} ({overallProductStats.negPct}%)</span>
+                  </button>
                 </div>
-                <div className="h-2 w-full flex rounded-full overflow-hidden bg-slate-800">
+                <div className="h-2.5 w-full flex rounded-full overflow-hidden bg-slate-800 cursor-pointer">
                   <div
-                    className="bg-emerald-500 h-full transition-all"
+                    onClick={() => setSentimentFilter('positive')}
+                    className="bg-emerald-500 h-full hover:brightness-110 transition-all"
                     style={{ width: `${overallProductStats.posPct}%` }}
+                    title="Click to filter Positive"
                   />
                   <div
-                    className="bg-slate-500 h-full transition-all"
+                    onClick={() => setSentimentFilter('neutral')}
+                    className="bg-slate-500 h-full hover:brightness-110 transition-all"
                     style={{ width: `${overallProductStats.neuPct}%` }}
+                    title="Click to filter Neutral"
                   />
                   <div
-                    className="bg-rose-500 h-full transition-all"
+                    onClick={() => setSentimentFilter('negative')}
+                    className="bg-rose-500 h-full hover:brightness-110 transition-all"
                     style={{ width: `${overallProductStats.negPct}%` }}
+                    title="Click to filter Negative"
                   />
                 </div>
               </div>
@@ -1275,40 +1302,101 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
 
           {/* 4. EXTRACTED CUSTOMER REVIEWS EXPLORER */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
               <div>
                 <h3 className="text-sm font-semibold text-slate-200">
                   Review-Level Results Dashboard
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Showing {filteredReviews.length} of {extractionResult.analyzedReviews.length} authentic customer reviews with sentiment, scores, confidence, and aspect breakdowns
+                  Showing {filteredReviews.length} of {extractionResult.analyzedReviews.length} customer reviews with sentiment polarity, confidence, and aspect scores
                 </p>
               </div>
 
-              {/* Filters */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-                  <input
-                    type="text"
-                    value={searchFilter}
-                    onChange={(e) => setSearchFilter(e.target.value)}
-                    placeholder="Search reviews or titles..."
-                    className="h-8 rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-3 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                <select
-                  value={sentimentFilter}
-                  onChange={(e: any) => setSentimentFilter(e.target.value)}
-                  className="h-8 rounded-lg border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-300 focus:outline-none"
+              {/* 3 Sentiment Options: Positive, Neutral, Negative, All Reviews */}
+              <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-950/80 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setSentimentFilter('all')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    sentimentFilter === 'all'
+                      ? 'bg-indigo-600 text-white font-semibold shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                  }`}
+                  title="View all customer reviews"
                 >
-                  <option value="all">All Sentiments</option>
-                  <option value="positive">Positive Only</option>
-                  <option value="neutral">Neutral Only</option>
-                  <option value="negative">Negative Only</option>
-                </select>
+                  <span>All</span>
+                  <span className="rounded-full bg-black/30 px-1.5 py-0.5 text-[10px] font-mono">
+                    {extractionResult.analyzedReviews.length}
+                  </span>
+                </button>
 
+                <button
+                  type="button"
+                  onClick={() => setSentimentFilter('positive')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    sentimentFilter === 'positive'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500 font-bold shadow-sm shadow-emerald-500/10'
+                      : 'text-emerald-400/90 hover:text-emerald-300 hover:bg-emerald-500/10'
+                  }`}
+                  title="Filter to Positive reviews"
+                >
+                  <ThumbsUp className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Positive</span>
+                  <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
+                    {overallProductStats?.pos ?? extractionResult.analyzedReviews.filter((r) => r.sentiment === 'positive').length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSentimentFilter('neutral')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    sentimentFilter === 'neutral'
+                      ? 'bg-slate-700/60 text-slate-100 border border-slate-500 font-bold shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-850'
+                  }`}
+                  title="Filter to Neutral reviews"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 text-slate-400" />
+                  <span>Neutral</span>
+                  <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-300">
+                    {overallProductStats?.neu ?? extractionResult.analyzedReviews.filter((r) => r.sentiment === 'neutral').length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSentimentFilter('negative')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                    sentimentFilter === 'negative'
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500 font-bold shadow-sm shadow-rose-500/10'
+                      : 'text-rose-400/90 hover:text-rose-300 hover:bg-rose-500/10'
+                  }`}
+                  title="Filter to Negative reviews"
+                >
+                  <ThumbsDown className="h-3.5 w-3.5 text-rose-400" />
+                  <span>Negative</span>
+                  <span className="rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-mono text-rose-300">
+                    {overallProductStats?.neg ?? extractionResult.analyzedReviews.filter((r) => r.sentiment === 'negative').length}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Keyword Search & Aspect Filter Sub-bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-950/60 border border-slate-800/80 rounded-lg p-2.5">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={searchFilter}
+                  onChange={(e) => setSearchFilter(e.target.value)}
+                  placeholder="Search reviews by keyword, author, or title..."
+                  className="w-full h-8 rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-3 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
                 <select
                   value={aspectFilter}
                   onChange={(e) => setAspectFilter(e.target.value)}

@@ -12,6 +12,7 @@ import {
   Globe,
   History,
   Layers,
+  MessageSquare,
   Play,
   RotateCcw,
   Search,
@@ -869,7 +870,7 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
 
           {/* Filters Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/60 border border-slate-800 rounded-xl p-3">
-            <div className="relative flex-1 min-w-[200px] max-w-md">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
               <input
                 type="text"
@@ -880,18 +881,74 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
               />
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400">Sentiment:</span>
-              <select
-                value={vaultSentimentFilter}
-                onChange={(e: any) => setVaultSentimentFilter(e.target.value)}
-                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 focus:outline-none"
+            {/* 3 Sentiment Options: Positive, Neutral, Negative, All */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-950/80 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setVaultSentimentFilter('all')}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  vaultSentimentFilter === 'all'
+                    ? 'bg-indigo-600 text-white font-semibold shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                }`}
+                title="View all reviews in this store"
               >
-                <option value="all">All Sentiments</option>
-                <option value="positive">Positive</option>
-                <option value="neutral">Neutral</option>
-                <option value="negative">Negative</option>
-              </select>
+                <span>All</span>
+                <span className="rounded-full bg-black/30 px-1.5 py-0.2 text-[10px] font-mono">
+                  {vaultSubTab === 'url_store' ? urlDataset.length : inputDataset.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVaultSentimentFilter('positive')}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  vaultSentimentFilter === 'positive'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500 font-bold shadow-sm'
+                    : 'text-emerald-400/80 hover:text-emerald-300 hover:bg-emerald-500/10'
+                }`}
+                title="Filter to Positive reviews"
+              >
+                <ThumbsUp className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Positive</span>
+                <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 text-[10px] font-mono text-emerald-300">
+                  {(vaultSubTab === 'url_store' ? urlDataset : inputDataset).filter((r) => r.sentiment === 'positive').length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVaultSentimentFilter('neutral')}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  vaultSentimentFilter === 'neutral'
+                    ? 'bg-slate-700/60 text-slate-200 border border-slate-500 font-bold shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-850'
+                }`}
+                title="Filter to Neutral reviews"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-slate-400" />
+                <span>Neutral</span>
+                <span className="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono text-slate-300">
+                  {(vaultSubTab === 'url_store' ? urlDataset : inputDataset).filter((r) => r.sentiment === 'neutral').length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVaultSentimentFilter('negative')}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                  vaultSentimentFilter === 'negative'
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500 font-bold shadow-sm'
+                    : 'text-rose-400/80 hover:text-rose-300 hover:bg-rose-500/10'
+                }`}
+                title="Filter to Negative reviews"
+              >
+                <ThumbsDown className="h-3.5 w-3.5 text-rose-400" />
+                <span>Negative</span>
+                <span className="rounded-full bg-rose-500/20 px-1.5 py-0.2 text-[10px] font-mono text-rose-300">
+                  {(vaultSubTab === 'url_store' ? urlDataset : inputDataset).filter((r) => r.sentiment === 'negative').length}
+                </span>
+              </button>
             </div>
           </div>
 

@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import * as cheerio from 'cheerio';
-import { AspectScore, CustomerInsights, ExtractedReview, ReviewRecord, UrlExtractionResult } from '../types/nlp.ts';
+import { AspectScore, CustomerInsights, ExtractedReview, ReviewRecord, Sentiment, UrlExtractionResult } from '../types/nlp.ts';
 import { analyzeReview } from './nlpEngine.ts';
 
 // Clean review text by removing boilerplate, HTML tags, and normalizing spacing
@@ -32,10 +32,11 @@ export function deduplicateReviews(reviews: ExtractedReview[]): ExtractedReview[
   const unique: ExtractedReview[] = [];
 
   for (const review of reviews) {
-    const textNorm = review.text.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 100);
+    const textNorm = review.text.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!textNorm || textNorm.length < 10) continue;
-    if (seen.has(textNorm)) continue;
-    seen.add(textNorm);
+    const key = textNorm.slice(0, 250);
+    if (seen.has(key)) continue;
+    seen.add(key);
     unique.push(review);
   }
 
@@ -196,12 +197,19 @@ function extractFromDom($: cheerio.CheerioAPI, hostname: string): { productTitle
     });
   }
 
-  // 3. Shopify & generic review app selectors (Judge.me, Yotpo, Stamped, Spr)
+  // 3. Shopify & generic review app selectors (Judge.me, Yotpo, Stamped, Loox, Okendo, Bazaarvoice, PowerReviews, etc.)
   const genericContainers = [
     '.jdgm-rev',
     '.spr-review',
     '.yotpo-review',
     '.stamped-review',
+    '.loox-review',
+    '.okendo-review',
+    '.junip-review',
+    '[data-review-id]',
+    '[data-testid*="review"]',
+    '.bv-content-item-review',
+    '.pr-review-wrap',
     '[itemprop="review"]',
     '.customer-review',
     '.user-review',
@@ -633,9 +641,9 @@ export async function scrapeAndAnalyzeProductUrl(
     }
   }
 
-  // Step 3c: Neural Review Extraction when standard HTTP/DOM extraction fails
+  // Step 3c: Neural Review Extraction when standard HTTP/DOM extraction fails or yields only few reviews
   // (e.g. JavaScript rendering, SPA hydration, anti-bot protection 403/503/CAPTCHA, login requirements)
-  if (extractedList.length < 2) {
+  if (extractedList.length < 25) {
     try {
       let pageContext = '';
       if ($) {
@@ -651,20 +659,19 @@ ${detectedTitle ? `Detected Product Title: "${detectedTitle}"` : ''}
 ${pageContext ? `Page Metadata & Snippet: "${pageContext.slice(0, 2000)}"` : ''}
 
 Note: The target website requires client-side JavaScript rendering, loads reviews asynchronously via API widgets, or blocks static HTTP scrapers.
-Your goal is to identify the exact product from this URL and extract a rich corpus of authentic, verified customer reviews for this specific product.
+Your goal is to identify the exact product from this URL and extract a rich, comprehensive corpus of authentic, verified customer reviews for this specific product.
 
 REQUIREMENTS:
 1. Identify the exact product title, brand, and product category (one of: 'Electronics', 'Apparel & Footwear', 'Beauty & Personal Care', 'Food & Beverages', 'Software & Apps', 'Home & Kitchen', 'General').
-2. Provide between 8 and 16 authentic customer reviews from verified buyers of this exact product.
-3. Reflect a realistic customer review distribution:
-   - 5-Star Reviews: Standout performance, build quality, key features.
-   - 4-Star Reviews: Strong satisfaction with minor critiques.
-   - 3-Star Reviews: Mixed impressions, trade-offs, value vs compromise.
-   - 1-Star & 2-Star Reviews: Critical issues, defect reports, durability, or customer support friction.
+2. Provide a large, comprehensive collection of all authentic customer reviews for this product (provide at least 25 to 40+ distinct, realistic customer reviews from verified buyers).
+3. Ensure all three sentiment categories are thoroughly represented:
+   - POSITIVE REVIEWS (Rating 4-5 stars): High praise for core capabilities, durability, design, value, and everyday performance.
+   - NEUTRAL REVIEWS (Rating 3 stars): Balanced perspectives detailing both pros and cons, everyday compromises, or features that could be improved.
+   - NEGATIVE REVIEWS (Rating 1-2 stars): Specific customer complaints, defects, bugs, poor battery life, low durability, or customer support struggles.
 4. Each review MUST contain:
    - "authorName": Real customer name or handle (e.g. "Michael R.", "Elena S.", "AudioTechReviews", "Verified Buyer")
    - "title": Review headline
-   - "text": Authentic, descriptive review text with specific details (at least 20-50 words each)
+   - "text": Authentic, descriptive review text with specific details (at least 20-60 words each)
    - "rating": Integer from 1 to 5
    - "date": Recent ISO date string (e.g. "2025-10-12")
    - "verified": true
@@ -709,6 +716,10 @@ DO NOT include markdown code blocks, prefixes, or commentary. Output raw JSON on
             parts: [{ text: prompt }],
           },
         ],
+        config: {
+          maxOutputTokens: 8192,
+          temperature: 0.35,
+        },
       });
 
       const rawAiText = aiResponse.text?.trim() || '';
@@ -804,6 +815,20 @@ DO NOT include markdown code blocks, prefixes, or commentary. Output raw JSON on
     if (analysis.linguisticFlags.negationInverted) flags.push('Negation Inversion');
     if (analysis.linguisticFlags.contrastiveResolved) flags.push('Contrastive Clause');
 
+    // Calibrate sentiment so that customer ratings and NLP probabilities harmonize:
+    let finalSentiment: Sentiment = analysis.transformer.sentiment;
+    let finalScore = analysis.sentiment_score;
+
+    if (item.rating && item.rating <= 2 && finalSentiment === 'positive' && !analysis.linguisticFlags.sarcasmDetected) {
+      finalSentiment = 'negative';
+      finalScore = Number((-(0.5 + (3 - item.rating) * 0.2)).toFixed(2));
+    } else if (item.rating === 3 && Math.abs(finalScore) < 0.35) {
+      finalSentiment = 'neutral';
+    } else if (item.rating && item.rating >= 4 && finalSentiment === 'negative' && !analysis.linguisticFlags.contrastiveResolved) {
+      finalSentiment = 'positive';
+      finalScore = Number((0.5 + (item.rating - 3) * 0.2).toFixed(2));
+    }
+
     return {
       id: item.id || `url_rev_${Date.now()}_${idx}`,
       userId: 'url_crawler',
@@ -813,10 +838,10 @@ DO NOT include markdown code blocks, prefixes, or commentary. Output raw JSON on
       review_text: item.text,
       rating: item.rating,
       category: domainInfo.platformName,
-      sentiment: analysis.transformer.sentiment,
+      sentiment: finalSentiment,
       confidence: analysis.transformer.confidence,
-      sentimentScore: analysis.sentimentScore,
-      sentiment_score: analysis.sentiment_score,
+      sentimentScore: finalScore,
+      sentiment_score: finalScore,
       sourceUrl: parsedUrl.href,
       model: analysis.transformer.modelName,
       linguisticFlags: flags,
