@@ -1,4 +1,4 @@
-import { Bot, LogOut, Sparkles, User as UserIcon } from 'lucide-react';
+import { Bot, LogOut, Sparkles, Trash2, User as UserIcon } from 'lucide-react';
 import React from 'react';
 import { AppUser } from '../lib/firebase.ts';
 
@@ -9,6 +9,8 @@ interface NavbarProps {
   onOpenAuth: () => void;
   onOpenChat: () => void;
   onLogout: () => void;
+  onClearAllReviews?: () => void;
+  totalReviewsCount?: number;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -18,6 +20,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAuth,
   onOpenChat,
   onLogout,
+  onClearAllReviews,
+  totalReviewsCount = 0,
 }) => {
   const navTabs = [
     { id: 'home', label: 'Home' },
@@ -68,6 +72,19 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Zone 3: Primary Actions */}
         <div className="flex items-center gap-2.5">
+          {/* Quick Clear Stored Reviews Action */}
+          {totalReviewsCount > 0 && onClearAllReviews && (
+            <button
+              onClick={onClearAllReviews}
+              className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 hover:border-rose-500/50 transition-colors whitespace-nowrap cursor-pointer"
+              title="Delete all stored reviews from database and memory"
+            >
+              <Trash2 className="h-3 w-3 text-rose-400" />
+              <span className="hidden sm:inline">Clear Stored Reviews ({totalReviewsCount})</span>
+              <span className="sm:hidden">Clear ({totalReviewsCount})</span>
+            </button>
+          )}
+
           {/* Gemini AI Assistant Button */}
           <button
             onClick={onOpenChat}

@@ -18,6 +18,7 @@ import { ReviewRecord, Sentiment } from '../types/nlp.ts';
 interface BatchAnalysisTabProps {
   dataset: ReviewRecord[];
   onAddReviews: (reviews: ReviewRecord[]) => void;
+  onSetReviews?: (reviews: ReviewRecord[]) => void;
   onClearReviews: () => void;
   onDeleteReview?: (id: string) => void;
   onNavigate?: (tab: string) => void;
@@ -26,6 +27,7 @@ interface BatchAnalysisTabProps {
 export const BatchAnalysisTab: React.FC<BatchAnalysisTabProps> = ({
   dataset,
   onAddReviews,
+  onSetReviews,
   onClearReviews,
   onDeleteReview,
   onNavigate,
@@ -180,7 +182,11 @@ export const BatchAnalysisTab: React.FC<BatchAnalysisTabProps> = ({
           throw new Error('No valid reviews could be parsed from the uploaded CSV file.');
         }
 
-        onAddReviews(newRecords);
+        if (onSetReviews) {
+          onSetReviews(newRecords);
+        } else {
+          onAddReviews(newRecords);
+        }
       } catch (err: any) {
         setUploadError(err.message || 'Failed to parse CSV file');
       } finally {

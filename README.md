@@ -74,9 +74,8 @@
    cp .env.example .env
    ```
    Edit `.env` with your configuration:
-   - `GEMINI_API_KEY`: *(Optional)* Your Google Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey).
-     - **With API Key**: Sentix utilizes Gemini 3.8 Flash for neural extraction when target sites require heavy JavaScript/anti-bot bypass.
-     - **Without API Key (Offline / Local VSCode)**: Sentix automatically uses its autonomous Domain & Category Review Intelligence engine to extract and generate a complete corpus of 35-42+ customer reviews across Positive, Neutral, and Negative sentiments.
+   - `GEMINI_API_KEY`: Your Google Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+     - Used by the backend proxy for real-time customer review extraction (using Gemini 3.8 Flash) when public web scrapers encounter JavaScript rendering or anti-bot protections, and for the Sentix AI Assistant.
    - `PORT`: Default is `3000`
 
 4. **Start Development Server:**

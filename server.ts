@@ -8,13 +8,14 @@ import { analyzeReview } from './src/lib/nlpEngine.ts';
 import { scrapeAndAnalyzeProductUrl } from './src/lib/serverReviewExtractor.ts';
 
 dotenv.config();
+dotenv.config({ path: '.env.local' });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = parseInt(process.env.PORT || '3000', 10);
 const isProd = process.env.NODE_ENV === 'production';
+const PORT = isProd ? parseInt(process.env.PORT || '3000', 10) : 3000;
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -94,7 +95,17 @@ app.post('/api/extract-reviews', async (req: Request, res: Response) => {
       });
     }
 
-    const result = await scrapeAndAnalyzeProductUrl(url.trim(), ai);
+    // Dynamically resolve Gemini client from process.env, request headers, or body
+    const reqApiKey = (req.body?.apiKey || (req.headers['x-gemini-api-key'] as string) || '').trim();
+    const effectiveKey = reqApiKey || (process.env.GEMINI_API_KEY || '').trim();
+    const dynamicAi = (effectiveKey && effectiveKey !== 'MY_GEMINI_API_KEY')
+      ? new GoogleGenAI({
+          apiKey: effectiveKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        })
+      : ai;
+
+    const result = await scrapeAndAnalyzeProductUrl(url.trim(), dynamicAi);
 
     if (!result.success) {
       // Return 422 or 200 with success: false and exact reasons
@@ -696,14 +707,23 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     let responseText = '';
     let usedModel = chosenModel;
 
-    if (!ai) {
+    const reqApiKey = (req.body?.apiKey || (req.headers['x-gemini-api-key'] as string) || '').trim();
+    const effectiveKey = reqApiKey || (process.env.GEMINI_API_KEY || '').trim();
+    const activeChatAi = (effectiveKey && effectiveKey !== 'MY_GEMINI_API_KEY')
+      ? new GoogleGenAI({
+          apiKey: effectiveKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        })
+      : ai;
+
+    if (!activeChatAi) {
       return res.status(400).json({
         error: 'GEMINI_API_KEY is not configured in .env. Please configure your Gemini API key to use the AI chat assistant.',
       });
     }
 
     try {
-      const response = await ai.models.generateContent({
+      const response = await activeChatAi.models.generateContent({
         model: chosenModel,
         contents: sanitizedContents,
         config: {
@@ -717,7 +737,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       // Resilient fallback to gemini-3.5-flash or gemini-3.8-flash
       usedModel = chosenModel === 'gemini-3.5-flash' ? 'gemini-3.8-flash' : 'gemini-3.5-flash';
       console.log(`Falling back to ${usedModel}...`);
-      const fallbackResponse = await ai.models.generateContent({
+      const fallbackResponse = await activeChatAi.models.generateContent({
         model: usedModel,
         contents: sanitizedContents,
         config: {
@@ -749,8 +769,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        host: '0.0.0.0',
-        port: PORT,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
       },
       appType: 'spa',
     });

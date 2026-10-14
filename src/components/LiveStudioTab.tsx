@@ -74,11 +74,9 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
   const [vaultSearch, setVaultSearch] = useState('');
   const [vaultSentimentFilter, setVaultSentimentFilter] = useState<'all' | 'positive' | 'neutral' | 'negative'>('all');
 
-  // Input Studio state
-  const [inputText, setInputText] = useState(
-    'The noise cancellation is fantastic, but the battery life barely lasts two hours.'
-  );
-  const [rating, setRating] = useState<number>(3);
+  // Input Studio state (empty by default: no stored reviews)
+  const [inputText, setInputText] = useState('');
+  const [rating, setRating] = useState<number>(5);
   const [category, setCategory] = useState<string>('Electronics');
   const [selectedToken, setSelectedToken] = useState<TokenAttribution | null>(null);
   const [submitting, setSubmitting] = useState(false);

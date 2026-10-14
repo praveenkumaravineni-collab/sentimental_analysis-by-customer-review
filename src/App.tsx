@@ -94,6 +94,10 @@ export default function App() {
     setInputReviewsDataset((prev) => [...newReviews, ...prev]);
   };
 
+  const handleSetReviews = (newReviews: ReviewRecord[]) => {
+    setInputReviewsDataset(newReviews);
+  };
+
   const handleClearReviews = async () => {
     setInputReviewsDataset([]);
     setUrlReviewsDataset([]);
@@ -206,6 +210,8 @@ export default function App() {
         onOpenAuth={() => setIsAuthModalOpen(true)}
         onOpenChat={() => setIsChatModalOpen(true)}
         onLogout={handleLogout}
+        onClearAllReviews={handleClearReviews}
+        totalReviewsCount={combinedDataset.length}
       />
 
       {/* Main Viewport Content */}
@@ -239,6 +245,7 @@ export default function App() {
           <BatchAnalysisTab
             dataset={inputReviewsDataset}
             onAddReviews={handleAddReviews}
+            onSetReviews={handleSetReviews}
             onClearReviews={handleClearReviews}
             onDeleteReview={handleDeleteReview}
             onNavigate={(tab) => setActiveTab(tab)}
