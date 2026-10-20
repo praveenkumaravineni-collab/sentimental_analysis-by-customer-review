@@ -9,8 +9,10 @@ import {
   LogIn,
   Mail,
   RefreshCw,
+  Moon,
   ShieldCheck,
   Sparkles,
+  Sun,
   UserPlus,
 } from 'lucide-react';
 import React, { useRef, useState } from 'react';
@@ -31,9 +33,11 @@ import {
 
 interface LoginPageProps {
   onLoginSuccess: (user: AppUser) => void;
+  theme?: 'dark' | 'light';
+  onToggleTheme?: () => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
+export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'dark', onToggleTheme }) => {
   // Mode: Sign In vs Sign Up
   const [isSignUp, setIsSignUp] = useState<boolean>(false);
 
@@ -300,6 +304,34 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         <div className="absolute -bottom-40 left-1/3 h-[500px] w-[500px] rounded-full bg-gradient-to-t from-indigo-700/15 via-purple-600/10 to-transparent blur-[120px]" />
         <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px] opacity-30" />
       </div>
+
+      {/* Top right theme toggle */}
+      {onToggleTheme && (
+        <div className="absolute top-4 right-4 z-30">
+          <button
+            onClick={onToggleTheme}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer backdrop-blur-md ${
+              theme === 'light'
+                ? 'border-amber-500/50 bg-amber-500/10 text-amber-900 hover:bg-amber-500/20 shadow-sm'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:bg-slate-800 hover:text-white'
+            }`}
+            title={theme === 'dark' ? 'Switch to High-Contrast Light Mode' : 'Switch to Dark Mode'}
+            aria-label={theme === 'dark' ? 'Switch to High-Contrast Light Mode' : 'Switch to Dark Mode'}
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun className="h-3.5 w-3.5 text-amber-400" />
+                <span>Light Mode</span>
+              </>
+            ) : (
+              <>
+                <Moon className="h-3.5 w-3.5 text-indigo-600" />
+                <span className="font-bold text-slate-900">Dark Mode</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Main Glassmorphism Card (Preserving Existing UI Design) */}
       <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-800/90 bg-slate-900/80 p-6 sm:p-8 shadow-[0_0_60px_rgba(79,70,229,0.18)] backdrop-blur-2xl transition-all">

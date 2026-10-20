@@ -45,6 +45,36 @@ export default function App() {
     return [...urlReviewsDataset, ...inputReviewsDataset];
   }, [urlReviewsDataset, inputReviewsDataset]);
 
+  // Theme state: dark mode vs high-contrast light mode
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('sentix_theme');
+      if (saved === 'light' || saved === 'dark') return saved;
+      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('sentix_theme', theme);
+    } catch {}
+    if (theme === 'light') {
+      document.documentElement.classList.add('light');
+      document.documentElement.classList.remove('dark');
+      document.documentElement.setAttribute('data-theme', 'light');
+    } else {
+      document.documentElement.classList.add('dark');
+      document.documentElement.classList.remove('light');
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
   // Modal states
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isChatModalOpen, setIsChatModalOpen] = useState(false);
@@ -196,12 +226,14 @@ export default function App() {
           setCurrentUser(user);
           setActiveTab('home');
         }}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex flex-col font-sans selection:bg-emerald-500/30 selection:text-emerald-300">
+    <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex flex-col font-sans selection:bg-emerald-500/30 selection:text-emerald-300 transition-colors duration-200">
       {/* 3-Zone Navigation Header */}
       <Navbar
         activeTab={activeTab}
@@ -212,6 +244,8 @@ export default function App() {
         onLogout={handleLogout}
         onClearAllReviews={handleClearReviews}
         totalReviewsCount={combinedDataset.length}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
 
       {/* Main Viewport Content */}

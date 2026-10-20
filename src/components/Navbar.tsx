@@ -1,4 +1,4 @@
-import { Bot, LogOut, Sparkles, Trash2, User as UserIcon } from 'lucide-react';
+import { Bot, LogOut, Moon, Sparkles, Sun, Trash2, User as UserIcon } from 'lucide-react';
 import React from 'react';
 import { AppUser } from '../lib/firebase.ts';
 
@@ -11,6 +11,8 @@ interface NavbarProps {
   onLogout: () => void;
   onClearAllReviews?: () => void;
   totalReviewsCount?: number;
+  theme?: 'dark' | 'light';
+  onToggleTheme?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -22,6 +24,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout,
   onClearAllReviews,
   totalReviewsCount = 0,
+  theme = 'dark',
+  onToggleTheme,
 }) => {
   const navTabs = [
     { id: 'home', label: 'Home' },
@@ -82,6 +86,32 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Trash2 className="h-3 w-3 text-rose-400" />
               <span className="hidden sm:inline">Clear Stored Reviews ({totalReviewsCount})</span>
               <span className="sm:hidden">Clear ({totalReviewsCount})</span>
+            </button>
+          )}
+
+          {/* High-Contrast Theme Toggle */}
+          {onToggleTheme && (
+            <button
+              onClick={onToggleTheme}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                theme === 'light'
+                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 shadow-sm'
+                  : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:bg-slate-800 hover:text-white'
+              }`}
+              title={theme === 'dark' ? 'Switch to High-Contrast Light Mode' : 'Switch to Dark Mode'}
+              aria-label={theme === 'dark' ? 'Switch to High-Contrast Light Mode' : 'Switch to Dark Mode'}
+            >
+              {theme === 'dark' ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-amber-400" />
+                  <span className="hidden sm:inline">Light Mode</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="hidden sm:inline font-bold text-slate-800">Dark Mode</span>
+                </>
+              )}
             </button>
           )}
 
