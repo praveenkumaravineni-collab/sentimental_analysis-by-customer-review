@@ -82,6 +82,42 @@
         "lastLoginAt": { "type": "string" }
       },
       "required": ["uid", "provider"]
+    },
+    "ExtractionHistory": {
+      "title": "ExtractionHistory",
+      "description": "Permanent product URL extraction history record with sentiment and aspect summaries",
+      "type": "object",
+      "properties": {
+        "extractionId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productUrl": { "type": "string", "maxLength": 2048 },
+        "productName": { "type": "string", "maxLength": 512 },
+        "productImage": { "type": "string", "maxLength": 2048 },
+        "platform": { "type": "string", "maxLength": 128 },
+        "domain": { "type": "string", "maxLength": 128 },
+        "extractionStatus": { "type": "string", "enum": ["success", "partial", "failed"] },
+        "extractedAt": { "type": "string", "maxLength": 64 },
+        "reviewCount": { "type": "number" },
+        "averageRating": { "type": "number" },
+        "sentimentCounts": { "type": "object" },
+        "aspectScores": { "type": "array" },
+        "insights": { "type": "object" }
+      },
+      "required": ["extractionId", "userId", "productUrl", "productName", "platform", "extractionStatus", "extractedAt", "reviewCount"]
+    },
+    "ExtractionReviews": {
+      "title": "ExtractionReviews",
+      "description": "Relational review collection linked to a specific ExtractionHistory record by extractionId",
+      "type": "object",
+      "properties": {
+        "extractionId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "productUrl": { "type": "string", "maxLength": 2048 },
+        "reviews": { "type": "array" },
+        "analyzedReviews": { "type": "array" }
+      },
+      "required": ["extractionId", "userId", "reviews", "analyzedReviews"]
     }
   },
   "firestore": {
@@ -92,6 +128,14 @@
     "/url_reviews/{reviewId}": {
       "schema": "Review",
       "description": "Dedicated collection for reviews extracted from live product URLs"
+    },
+    "/extraction_history/{extractionId}": {
+      "schema": "ExtractionHistory",
+      "description": "Collection of saved product URL extraction history records"
+    },
+    "/extraction_reviews/{extractionId}": {
+      "schema": "ExtractionReviews",
+      "description": "Relational collection storing extracted and analyzed reviews for each extractionId"
     },
     "/users/{userId}": {
       "schema": "UserProfile",

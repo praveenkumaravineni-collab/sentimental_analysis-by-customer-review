@@ -23,7 +23,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [roleType, setRoleType] = useState<'NLP Specialist' | 'Feedback Analyst' | 'ML Engineer'>('NLP Specialist');
-  const [modelChoice, setModelChoice] = useState<'gemini-3.5-flash' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite'>('gemini-3.5-flash');
+  const [modelChoice, setModelChoice] = useState<'gemini-3.8-flash' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite'>('gemini-3.8-flash');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -142,7 +142,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                   Sentix NLP Intelligence Assistant
                 </h3>
                 <span className="font-mono text-[10px] text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-1.5 py-0.5 rounded">
-                  Google Gemini 3.5 / 3.1
+                  Google Gemini 3.8 / 3.1
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -196,15 +196,15 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
             <span className="text-slate-500 text-[11px]">Engine:</span>
             <div className="flex items-center gap-1 rounded-md bg-slate-900 p-0.5 border border-slate-800">
               <button
-                onClick={() => setModelChoice('gemini-3.5-flash')}
+                onClick={() => setModelChoice('gemini-3.8-flash')}
                 className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                  modelChoice === 'gemini-3.5-flash'
+                  modelChoice === 'gemini-3.8-flash'
                     ? 'bg-slate-800 text-emerald-400 shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
                 title="General tasks: Balanced speed and intelligence"
               >
-                3.5 Flash (General)
+                3.8 Flash (General)
               </button>
               <button
                 onClick={() => setModelChoice('gemini-3.1-pro-preview')}

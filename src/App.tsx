@@ -11,36 +11,39 @@ import { HomeTab } from './components/HomeTab.tsx';
 import { LiveStudioTab } from './components/LiveStudioTab.tsx';
 import { LoginPage } from './components/LoginPage.tsx';
 import { Navbar } from './components/Navbar.tsx';
+import { ReviewHistoryTab } from './components/ReviewHistoryTab.tsx';
 import { SpatialVisualizerTab } from './components/SpatialVisualizerTab.tsx';
 import { TemporalDashboardTab } from './components/TemporalDashboardTab.tsx';
 import {
   AppUser,
+  clearAllExtractionHistory,
   clearAllRemoteInputReviews,
   clearAllRemoteReviews,
   clearAllRemoteUrlReviews,
+  deleteExtractionHistoryRecord,
   deleteRemoteInputReview,
-  deleteRemoteReview,
   deleteRemoteUrlReview,
-  fetchRemoteInputReviews,
-  fetchRemoteReviews,
-  fetchRemoteUrlReviews,
+  fetchExtractionHistory,
   logOut,
   subscribeToAuth,
   testConnection,
 } from './lib/firebase.ts';
-import { ReviewRecord } from './types/nlp.ts';
+import { ProductExtractionHistoryRecord, ReviewRecord } from './types/nlp.ts';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>('live');
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
 
-  // Stored reviews strictly empty until user inputs URL or review data
+  // Separate state for complete permanent extraction history vs currently selected product
+  const [extractionHistory, setExtractionHistory] = useState<ProductExtractionHistoryRecord[]>([]);
+  const [selectedExtraction, setSelectedExtraction] = useState<ProductExtractionHistoryRecord | null>(null);
+
   // Separate datasets for Real Product URL and Manual/Batch Input
   const [urlReviewsDataset, setUrlReviewsDataset] = useState<ReviewRecord[]>([]);
   const [inputReviewsDataset, setInputReviewsDataset] = useState<ReviewRecord[]>([]);
   const [productMetadata, setProductMetadata] = useState<{ url: string; domain: string; title?: string } | null>(null);
 
-  // Combined dataset for temporal dashboard and overview
+  // Combined dataset prioritizes live URL reviews when present
   const combinedDataset = React.useMemo(() => {
     return [...urlReviewsDataset, ...inputReviewsDataset];
   }, [urlReviewsDataset, inputReviewsDataset]);
@@ -81,40 +84,95 @@ export default function App() {
 
   // App boot initialization
   useEffect(() => {
-    // 1. Subscribe to Firebase Auth and Guest session
     const unsubscribe = subscribeToAuth((user) => {
       setCurrentUser(user);
     });
-
-    // 2. Validate connection to Firestore
     testConnection();
-
-    // 3. Load persistent remote Input reviews from Firestore (if any exist)
-    fetchRemoteInputReviews().then((remoteInputList) => {
-      if (remoteInputList && remoteInputList.length > 0) {
-        setInputReviewsDataset((prev) => {
-          const existingIds = new Set(prev.map((r) => r.id));
-          const uniqueNew = remoteInputList.filter((r) => !existingIds.has(r.id));
-          return [...uniqueNew, ...prev];
-        });
-      }
-    });
-
-    // 4. Load persistent remote URL reviews from Firestore (if any exist)
-    fetchRemoteUrlReviews().then((remoteUrlList) => {
-      if (remoteUrlList && remoteUrlList.length > 0) {
-        setUrlReviewsDataset((prev) => {
-          const existingIds = new Set(prev.map((r) => r.id));
-          const uniqueNew = remoteUrlList.filter((r) => !existingIds.has(r.id));
-          return [...uniqueNew, ...prev];
-        });
-      }
-    });
-
     return () => {
       unsubscribe();
     };
   }, []);
+
+  // Load saved product extraction history when application is opened, refreshed, or user signs in
+  useEffect(() => {
+    let cancelled = false;
+    const loadSavedHistory = async () => {
+      const userId = currentUser?.uid || 'guest_local';
+      try {
+        const savedHistory = await fetchExtractionHistory(userId);
+        if (!cancelled) {
+          setExtractionHistory(savedHistory);
+        }
+      } catch (err) {
+        console.warn('Error loading extraction history:', err);
+      }
+    };
+    loadSavedHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid]);
+
+  // When a new product URL is extracted, save it into extractionHistory WITHOUT overwriting previous products
+  const handleExtractionSaved = (newRecord: ProductExtractionHistoryRecord) => {
+    setExtractionHistory((prev) => {
+      const filtered = prev.filter((item) => item.extractionId !== newRecord.extractionId);
+      return [newRecord, ...filtered];
+    });
+    setSelectedExtraction(newRecord);
+    setUrlReviewsDataset(newRecord.analyzedReviews || []);
+    setProductMetadata({
+      url: newRecord.productUrl,
+      domain: newRecord.domain,
+      title: newRecord.productName,
+    });
+  };
+
+  // Load a previously saved product from History WITHOUT triggering a new extraction request
+  const handleSelectHistoricalExtraction = (record: ProductExtractionHistoryRecord) => {
+    setSelectedExtraction(record);
+    setUrlReviewsDataset(record.analyzedReviews || []);
+    setProductMetadata({
+      url: record.productUrl,
+      domain: record.domain,
+      title: record.productName,
+    });
+    if (activeTab === 'history') {
+      setActiveTab('live');
+    }
+  };
+
+  // Delete a single historical product extraction after confirmation without affecting other products
+  const handleDeleteHistoricalExtraction = async (extractionId: string) => {
+    await deleteExtractionHistoryRecord(extractionId, currentUser?.uid);
+    setExtractionHistory((prev) => {
+      const remaining = prev.filter((item) => item.extractionId !== extractionId);
+      if (selectedExtraction?.extractionId === extractionId) {
+        const nextSelected = remaining[0] || null;
+        setSelectedExtraction(nextSelected);
+        setUrlReviewsDataset(nextSelected?.analyzedReviews || []);
+        setProductMetadata(
+          nextSelected
+            ? {
+                url: nextSelected.productUrl,
+                domain: nextSelected.domain,
+                title: nextSelected.productName,
+              }
+            : null
+        );
+      }
+      return remaining;
+    });
+  };
+
+  // Clear all historical product extractions after explicit confirmation
+  const handleClearAllHistoricalExtractions = async () => {
+    await clearAllExtractionHistory(currentUser?.uid);
+    setExtractionHistory([]);
+    setSelectedExtraction(null);
+    setUrlReviewsDataset([]);
+    setProductMetadata(null);
+  };
 
   const handleReviewSaved = (newReview: ReviewRecord) => {
     setInputReviewsDataset((prev) => [newReview, ...prev]);
@@ -193,20 +251,11 @@ export default function App() {
     metadata: { url: string; domain: string; title?: string }
   ) => {
     setProductMetadata(metadata);
-    // Merge or replace URL reviews with newly extracted real reviews
-    setUrlReviewsDataset((prev) => {
-      const existingIds = new Set(newReviews.map((r) => r.id));
-      const older = prev.filter((r) => !existingIds.has(r.id));
-      return [...newReviews, ...older];
-    });
+    setUrlReviewsDataset(newReviews);
   };
 
   const handleUrlReviewsSaved = (savedList: ReviewRecord[]) => {
-    setUrlReviewsDataset((prev) => {
-      const existingIds = new Set(prev.map((r) => r.id));
-      const uniqueNew = savedList.filter((r) => !existingIds.has(r.id));
-      return [...uniqueNew, ...prev];
-    });
+    setUrlReviewsDataset(savedList);
   };
 
   const handleLogout = async () => {
@@ -244,6 +293,7 @@ export default function App() {
         onLogout={handleLogout}
         onClearAllReviews={handleClearReviews}
         totalReviewsCount={combinedDataset.length}
+        historyCount={extractionHistory.length}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
@@ -264,6 +314,12 @@ export default function App() {
             currentUser={currentUser}
             urlDataset={urlReviewsDataset}
             inputDataset={inputReviewsDataset}
+            extractionHistory={extractionHistory}
+            selectedExtraction={selectedExtraction}
+            onSelectExtraction={handleSelectHistoricalExtraction}
+            onExtractionSaved={handleExtractionSaved}
+            onDeleteExtraction={handleDeleteHistoricalExtraction}
+            onClearAllExtractions={handleClearAllHistoricalExtractions}
             onReviewSaved={handleReviewSaved}
             onUrlReviewsSaved={handleUrlReviewsSaved}
             onReviewsFromUrl={handleReviewsFromUrl}
@@ -273,6 +329,19 @@ export default function App() {
             onClearInputReviews={handleClearInputReviews}
             onNavigate={(tab) => setActiveTab(tab)}
           />
+        )}
+
+        {activeTab === 'history' && (
+          <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+            <ReviewHistoryTab
+              history={extractionHistory}
+              selectedExtractionId={selectedExtraction?.extractionId}
+              onSelectExtraction={handleSelectHistoricalExtraction}
+              onDeleteExtraction={handleDeleteHistoricalExtraction}
+              onClearAllHistory={handleClearAllHistoricalExtractions}
+              onNavigateToExtractor={() => setActiveTab('live')}
+            />
+          </div>
         )}
 
         {activeTab === 'batch' && (

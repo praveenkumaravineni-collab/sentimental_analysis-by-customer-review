@@ -58,12 +58,19 @@ export interface DualModelAnalysis {
 
 export interface ReviewRecord {
   id: string;
+  review_id?: string;
+  extractionId?: string;
+  product_id?: string;
+  platform?: string;
   userId: string;
   authorName: string;
   title?: string;
   text: string;
   review_text?: string;
+  cleanedText?: string;
   rating: number; // 1 to 5
+  review_date?: string | null;
+  extraction_source?: string;
   category: string;
   sentiment: Sentiment;
   confidence: number; // 0.00 to 1.00
@@ -72,6 +79,8 @@ export interface ReviewRecord {
   sourceUrl?: string;
   sourceType?: 'url' | 'input';
   productName?: string;
+  productImage?: string;
+  verified?: boolean;
   model: string;
   linguisticFlags: string[];
   createdAt: string;
@@ -95,11 +104,21 @@ export interface AspectScore {
 
 export interface ExtractedReview {
   id: string;
+  review_id?: string;
+  product_id?: string;
+  platform?: string;
   authorName: string;
   title?: string;
   text: string;
+  reviewText?: string;
+  review_text?: string;
+  cleanedText?: string;
   rating: number; // 1 to 5
   date?: string;
+  reviewDate?: string | null;
+  review_date?: string | null;
+  sentiment?: string;
+  extraction_source?: string;
   verified?: boolean;
   sourceDomain?: string;
 }
@@ -116,16 +135,47 @@ export interface CustomerInsights {
   recommendation: string;
 }
 
+export type ExtractionFailureCategory =
+  | 'unsupported_domain'
+  | 'invalid_url'
+  | 'no_accessible_reviews'
+  | 'no_reviews_found'
+  | 'authentication_required'
+  | 'captcha_or_access_restriction'
+  | 'restricted_access'
+  | 'unavailable_api'
+  | 'timeout'
+  | 'network_timeout'
+  | 'provider_failure'
+  | 'http_error'
+  | 'unsupported_structure'
+  | 'js_rendering_required'
+  | 'security_blocked';
+
 export interface UrlExtractionResult {
   success: boolean;
+  extractionId?: string;
+  extractedAt?: string;
   url: string;
+  sourceUrl?: string;
+  resolvedReviewUrl?: string;
   domain: string;
   productTitle?: string;
   productBrand?: string;
+  productId?: string;
+  productImage?: string;
   productCategory?: string;
+  pageType?: 'product_page' | 'review_page' | 'unsupported_page';
+  adapterName?: string;
+  totalReviews?: number;
   reviewsCount: number;
   rawCountBeforeClean: number;
   dedupedCount: number;
+  pagesFetched?: number;
+  stopReason?: 'no_more_pages' | 'source_limit_reached' | 'single_page_source' | 'failed';
+  completenessNote?: string;
+  hasMoreReviews?: boolean;
+  isPartialExtraction?: boolean;
   reviews: ExtractedReview[];
   analyzedReviews: ReviewRecord[];
   insights?: CustomerInsights;
@@ -133,6 +183,88 @@ export interface UrlExtractionResult {
   error?: string;
   errorReasons?: string[];
   extractionMethod?: string;
+  extractorUsed?: string;
+  httpStatus?: number;
+  contentType?: string;
+  failureCategory?: ExtractionFailureCategory;
+  sentimentSummary?: {
+    positiveCount: number;
+    neutralCount: number;
+    negativeCount: number;
+    positivePct: number;
+    neutralPct: number;
+    negativePct: number;
+  };
+  product?: {
+    name: string;
+    id?: string;
+    url: string;
+    image?: string;
+    resolved_review_url?: string;
+    source: string;
+    platform?: string;
+    page_type?: string;
+    adapter?: string;
+  };
+  extraction?: {
+    status: 'success' | 'partial' | 'failed';
+    method?: string;
+    adapter?: string;
+    pages_fetched?: number;
+    stop_reason?: string;
+    completeness_note?: string;
+    reviews_fetched: number;
+    reviews_analyzed: number;
+    has_more_reviews: boolean;
+  };
+  summary?: {
+    positive: number;
+    negative: number;
+    neutral: number;
+    positive_percentage: number;
+    negative_percentage: number;
+    neutral_percentage: number;
+    net_sentiment_score?: number;
+    average_rating?: number | null;
+  };
+  message?: string;
+}
+
+export interface ProductExtractionHistoryRecord {
+  extractionId: string;
+  userId: string;
+  productId: string;
+  productUrl: string;
+  resolvedReviewUrl?: string;
+  productName: string;
+  productImage?: string;
+  platform: string;
+  domain: string;
+  productCategory?: string;
+  adapterName?: string;
+  extractionMethod: string;
+  extractionStatus: 'success' | 'partial' | 'failed';
+  extractedAt: string;
+  reviewCount: number;
+  rawReviewCount: number;
+  averageRating: number | null;
+  ratedReviewsCount: number;
+  sentimentCounts: {
+    positive: number;
+    neutral: number;
+    negative: number;
+    positivePct: number;
+    neutralPct: number;
+    negativePct: number;
+    netSentimentScore: number;
+    avgSentimentScore?: number;
+    avgConfidence?: number;
+  };
+  aspectScores: AspectScore[];
+  insights?: CustomerInsights;
+  reviews: ExtractedReview[];
+  analyzedReviews: ReviewRecord[];
+  extractionResult?: UrlExtractionResult;
 }
 
 export interface TimeSeriesPoint {
@@ -152,3 +284,4 @@ export interface ChatMessage {
   modelUsed?: string;
   roleType?: string;
 }
+

@@ -11,6 +11,7 @@ interface NavbarProps {
   onLogout: () => void;
   onClearAllReviews?: () => void;
   totalReviewsCount?: number;
+  historyCount?: number;
   theme?: 'dark' | 'light';
   onToggleTheme?: () => void;
 }
@@ -24,12 +25,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout,
   onClearAllReviews,
   totalReviewsCount = 0,
+  historyCount = 0,
   theme = 'dark',
   onToggleTheme,
 }) => {
   const navTabs = [
     { id: 'home', label: 'Home' },
     { id: 'live', label: 'Live Studio' },
+    { id: 'history', label: 'Review History', badge: historyCount },
     { id: 'batch', label: 'Batch Analysis' },
     { id: 'temporal', label: 'Temporal Trends' },
     { id: 'spatial', label: '3D Visualizer' },
@@ -62,13 +65,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap px-3.5 py-1.5 text-xs font-medium rounded-md transition-all ${
+                className={`whitespace-nowrap px-3.5 py-1.5 text-xs font-medium rounded-md transition-all inline-flex items-center gap-1.5 cursor-pointer ${
                   isActive
                     ? 'bg-slate-800 text-emerald-400 shadow-sm border border-slate-700/60'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
                 }`}
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                {typeof tab.badge === 'number' && tab.badge > 0 && (
+                  <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 px-1.5 py-0.2 text-[10px] font-mono font-bold">
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}

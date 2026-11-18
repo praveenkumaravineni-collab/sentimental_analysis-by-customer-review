@@ -33,13 +33,25 @@ import {
   persistInputReviewToFirestore,
 } from '../lib/firebase.ts';
 import { analyzeReview } from '../lib/nlpEngine.ts';
-import { ReviewRecord, Sentiment, TokenAttribution } from '../types/nlp.ts';
+import {
+  ProductExtractionHistoryRecord,
+  ReviewRecord,
+  Sentiment,
+  TokenAttribution,
+} from '../types/nlp.ts';
+import { ReviewHistoryTab } from './ReviewHistoryTab.tsx';
 import { UrlAnalysisTab } from './UrlAnalysisTab.tsx';
 
 interface LiveStudioTabProps {
   currentUser: AppUser | null;
   urlDataset?: ReviewRecord[];
   inputDataset?: ReviewRecord[];
+  extractionHistory?: ProductExtractionHistoryRecord[];
+  selectedExtraction?: ProductExtractionHistoryRecord | null;
+  onSelectExtraction?: (record: ProductExtractionHistoryRecord) => void;
+  onExtractionSaved?: (record: ProductExtractionHistoryRecord) => void;
+  onDeleteExtraction?: (extractionId: string) => Promise<void>;
+  onClearAllExtractions?: () => Promise<void>;
   onReviewSaved: (review: ReviewRecord) => void;
   onUrlReviewsSaved?: (reviews: ReviewRecord[]) => void;
   onReviewsFromUrl?: (
@@ -57,6 +69,12 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
   currentUser,
   urlDataset = [],
   inputDataset = [],
+  extractionHistory = [],
+  selectedExtraction,
+  onSelectExtraction,
+  onExtractionSaved,
+  onDeleteExtraction,
+  onClearAllExtractions,
   onReviewSaved,
   onUrlReviewsSaved,
   onReviewsFromUrl,
@@ -66,8 +84,8 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
   onClearInputReviews,
   onNavigate,
 }) => {
-  // Studio View Switcher: 'input' (Live Reviewer), 'url' (Product URL Extractor), 'vault' (Saved Stores)
-  const [studioMode, setStudioMode] = useState<'url' | 'input' | 'vault'>('url');
+  // Studio View Switcher: 'url' (Product URL Extractor), 'history' (Product History), 'input' (Live Reviewer), 'vault' (Saved Stores)
+  const [studioMode, setStudioMode] = useState<'url' | 'history' | 'input' | 'vault'>('url');
 
   // Vault Sub-tab Switcher: 'url_store' vs 'input_store'
   const [vaultSubTab, setVaultSubTab] = useState<'url_store' | 'input_store'>('url_store');
@@ -93,7 +111,7 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
     return analyzeReview(inputText);
   }, [inputText]);
 
-  const sampleReviews = [
+  const SYNTAX_TEST_BENCHMARKS = [
     {
       title: 'Contrastive Clause',
       text: 'The noise cancellation is fantastic, but the battery life barely lasts two hours.',
@@ -126,7 +144,7 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
     },
   ];
 
-  const handleSelectSample = (sample: typeof sampleReviews[0]) => {
+  const handleSelectSyntaxBenchmark = (sample: (typeof SYNTAX_TEST_BENCHMARKS)[0]) => {
     setInputText(sample.text);
     setRating(sample.rating);
     setCategory(sample.category);
@@ -340,8 +358,23 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
           </button>
 
           <button
+            onClick={() => setStudioMode('history')}
+            className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+              studioMode === 'history'
+                ? 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-md font-bold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>Review History</span>
+            <span className="rounded-full bg-slate-950/30 px-1.5 py-0.2 text-[10px] font-mono">
+              {extractionHistory.length}
+            </span>
+          </button>
+
+          <button
             onClick={() => setStudioMode('input')}
-            className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+            className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
               studioMode === 'input'
                 ? 'bg-gradient-to-r from-purple-500 to-indigo-500 text-white shadow-md font-bold'
                 : 'text-slate-400 hover:text-slate-200'
@@ -354,7 +387,7 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
 
           <button
             onClick={() => setStudioMode('vault')}
-            className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all ${
+            className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
               studioMode === 'vault'
                 ? 'bg-gradient-to-r from-blue-500 to-cyan-500 text-slate-950 shadow-md font-bold'
                 : 'text-slate-400 hover:text-slate-200'
@@ -378,19 +411,38 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
             <div className="flex items-center gap-2">
               <Globe className="h-4 w-4 text-emerald-400 shrink-0" />
               <span>
-                <strong>Live Product URL Extraction:</strong> Retrieve real customer reviews, calculate individual sentiment scores, and view all reviews in the product.
+                <strong>Live Product URL Extraction:</strong> Retrieve real customer reviews, calculate individual sentiment scores, and permanently save every product extraction to History.
               </span>
             </div>
-            <button
-              onClick={() => setStudioMode('input')}
-              className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 font-semibold hover:underline"
-            >
-              <span>Switch to Live Input Studio</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-4">
+              <button
+                onClick={() => setStudioMode('history')}
+                className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300 font-semibold hover:underline cursor-pointer"
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>View Product History ({extractionHistory.length})</span>
+              </button>
+              <button
+                onClick={() => setStudioMode('input')}
+                className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 font-semibold hover:underline cursor-pointer"
+              >
+                <span>Switch to Live Input Studio</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <UrlAnalysisTab
+            selectedExtraction={selectedExtraction}
+            extractionHistory={extractionHistory}
+            onSelectExtraction={(rec) => {
+              if (onSelectExtraction) onSelectExtraction(rec);
+            }}
+            onExtractionSaved={(rec) => {
+              if (onExtractionSaved) onExtractionSaved(rec);
+            }}
+            onOpenHistoryTab={() => setStudioMode('history')}
+            userId={currentUser?.uid}
             onReviewsExtracted={(revs, meta) => {
               if (onReviewsFromUrl) onReviewsFromUrl(revs, meta);
             }}
@@ -400,12 +452,35 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
             onNavigate={(tab) => {
               if (tab === 'live') {
                 setStudioMode('input');
+              } else if (tab === 'history') {
+                setStudioMode('history');
               } else if (onNavigate) {
                 onNavigate(tab);
               }
             }}
           />
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODE 1B: DEDICATED PRODUCT EXTRACTION HISTORY ARCHIVE                     */}
+      {/* ========================================================================= */}
+      {studioMode === 'history' && (
+        <ReviewHistoryTab
+          history={extractionHistory}
+          selectedExtractionId={selectedExtraction?.extractionId}
+          onSelectExtraction={(rec) => {
+            if (onSelectExtraction) onSelectExtraction(rec);
+            setStudioMode('url');
+          }}
+          onDeleteExtraction={async (extractionId) => {
+            if (onDeleteExtraction) await onDeleteExtraction(extractionId);
+          }}
+          onClearAllHistory={async () => {
+            if (onClearAllExtractions) await onClearAllExtractions();
+          }}
+          onNavigateToExtractor={() => setStudioMode('url')}
+        />
       )}
 
       {/* ========================================================================= */}
@@ -425,10 +500,10 @@ export const LiveStudioTab: React.FC<LiveStudioTabProps> = ({
             </div>
 
             <div className="flex flex-wrap gap-2">
-              {sampleReviews.map((sample, idx) => (
+              {SYNTAX_TEST_BENCHMARKS.map((sample, idx) => (
                 <button
                   key={idx}
-                  onClick={() => handleSelectSample(sample)}
+                  onClick={() => handleSelectSyntaxBenchmark(sample)}
                   className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-1.5 text-xs text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-slate-100 transition-colors"
                 >
                   <span className="font-semibold text-indigo-400 mr-1.5">{sample.title}:</span>

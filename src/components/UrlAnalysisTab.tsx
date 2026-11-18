@@ -38,50 +38,172 @@ import {
   Database,
   Save,
   Radio,
+  Upload,
+  PieChart,
+  ChevronLeft,
+  Info,
+  History,
+  Package,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
-import { persistBulkUrlReviewsToFirestore } from '../lib/firebase.ts';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  persistBulkUrlReviewsToFirestore,
+  saveProductExtractionToHistory,
+} from '../lib/firebase.ts';
 import { analyzeReview } from '../lib/nlpEngine.ts';
 import {
   computeAspectScores,
+  detectDomainInfo,
+  generateCustomerInsights,
   getCategoryAspectDefinitions,
+  preprocessReviewTextForModel,
   ProductCategory,
 } from '../lib/serverReviewExtractor.ts';
-import { AspectScore, CustomerInsights, ExtractedReview, ReviewRecord, UrlExtractionResult } from '../types/nlp.ts';
+import {
+  AspectScore,
+  CustomerInsights,
+  ExtractedReview,
+  ProductExtractionHistoryRecord,
+  ReviewRecord,
+  UrlExtractionResult,
+} from '../types/nlp.ts';
 
 interface UrlAnalysisTabProps {
   onReviewsExtracted: (reviews: ReviewRecord[], metadata: { url: string; domain: string; title?: string }) => void;
   onNavigate: (tab: string) => void;
   onUrlReviewsSaved?: (reviews: ReviewRecord[]) => void;
+  selectedExtraction?: ProductExtractionHistoryRecord | null;
+  extractionHistory?: ProductExtractionHistoryRecord[];
+  onSelectExtraction?: (record: ProductExtractionHistoryRecord) => void;
+  onExtractionSaved?: (record: ProductExtractionHistoryRecord) => void;
+  onOpenHistoryTab?: () => void;
+  userId?: string;
+}
+
+// Parse RFC-4180 CSV text into rows of string cells
+function parseCsvRows(csvContent: string): string[][] {
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvContent.length; i++) {
+    const ch = csvContent[i];
+    const next = csvContent[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        currentCell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        currentCell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        currentRow.push(currentCell.trim());
+        currentCell = '';
+      } else if (ch === '\r' && next === '\n') {
+        currentRow.push(currentCell.trim());
+        if (currentRow.some((c) => c.length > 0)) rows.push(currentRow);
+        currentRow = [];
+        currentCell = '';
+        i++;
+      } else if (ch === '\n' || ch === '\r') {
+        currentRow.push(currentCell.trim());
+        if (currentRow.some((c) => c.length > 0)) rows.push(currentRow);
+        currentRow = [];
+        currentCell = '';
+      } else {
+        currentCell += ch;
+      }
+    }
+  }
+  if (currentCell.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentCell.trim());
+    if (currentRow.some((c) => c.length > 0)) rows.push(currentRow);
+  }
+  return rows;
 }
 
 export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
   onReviewsExtracted,
   onNavigate,
   onUrlReviewsSaved,
+  selectedExtraction,
+  extractionHistory = [],
+  onSelectExtraction,
+  onExtractionSaved,
+  onOpenHistoryTab,
+  userId,
 }) => {
-  const [productUrl, setProductUrl] = useState('');
+  const [productUrl, setProductUrl] = useState(selectedExtraction?.productUrl || '');
   const [loading, setLoading] = useState(false);
   const [isGlowing, setIsGlowing] = useState(false);
-  const [extractionResult, setExtractionResult] = useState<UrlExtractionResult | null>(null);
+  const [extractionResult, setExtractionResult] = useState<UrlExtractionResult | null>(
+    selectedExtraction?.extractionResult || null
+  );
   const [searchFilter, setSearchFilter] = useState('');
   const [sentimentFilter, setSentimentFilter] = useState<'all' | 'positive' | 'neutral' | 'negative'>('all');
+  const [ratingFilter, setRatingFilter] = useState<number | 'all'>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'newest' | 'highest_rating' | 'lowest_rating' | 'highest_confidence'>('default');
   const [aspectFilter, setAspectFilter] = useState<string>('all');
   const [manualText, setManualText] = useState('');
   const [showManualFallback, setShowManualFallback] = useState(false);
+  const [showCsvFallback, setShowCsvFallback] = useState(false);
+  const [showPlatformGuide, setShowPlatformGuide] = useState(false);
   const [copiedReviewId, setCopiedReviewId] = useState<string | null>(null);
   const [inspectingJsonReview, setInspectingJsonReview] = useState<any | null>(null);
-  const [displayLimit, setDisplayLimit] = useState<number | 'all'>('all');
+  const [displayLimit, setDisplayLimit] = useState<number | 'all'>(10);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [savingToVault, setSavingToVault] = useState(false);
   const [saveVaultMessage, setSaveVaultMessage] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('Electronics');
+
+  // CSV Upload & Column Mapping State
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [csvFileName, setCsvFileName] = useState<string>('');
+  const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
+  const [csvDataRows, setCsvDataRows] = useState<string[][]>([]);
+  const [csvTextCol, setCsvTextCol] = useState<string>('');
+  const [csvRatingCol, setCsvRatingCol] = useState<string>('');
+  const [csvDateCol, setCsvDateCol] = useState<string>('');
+  const [csvAuthorCol, setCsvAuthorCol] = useState<string>('');
+  const [csvProductCol, setCsvProductCol] = useState<string>('');
+
+  // Load selected historical extraction into the dashboard WITHOUT triggering a new URL extraction request
+  useEffect(() => {
+    if (selectedExtraction && selectedExtraction.extractionResult) {
+      setExtractionResult({
+        ...selectedExtraction.extractionResult,
+        extractionId: selectedExtraction.extractionId,
+        reviews: selectedExtraction.reviews || selectedExtraction.extractionResult.reviews || [],
+        analyzedReviews:
+          selectedExtraction.analyzedReviews || selectedExtraction.extractionResult.analyzedReviews || [],
+      });
+      if (selectedExtraction.productUrl) {
+        setProductUrl(selectedExtraction.productUrl);
+      }
+    }
+  }, [selectedExtraction?.extractionId]);
 
   // Sync detected product category from extraction result
   useEffect(() => {
     if (extractionResult?.productCategory) {
       setSelectedCategory(extractionResult.productCategory);
     }
+    setCurrentPage(1);
+    setRatingFilter('all');
+    setSentimentFilter('all');
   }, [extractionResult]);
+
+  // Reset pagination to page 1 when filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [sentimentFilter, ratingFilter, aspectFilter, searchFilter, sortBy, displayLimit]);
 
   // Single Review NLP Tester state
   const [testInputText, setTestInputText] = useState('');
@@ -91,34 +213,188 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
   // Workflow steps definition
   const WORKFLOW_STEPS = [
     { num: 1, title: 'Enter Product URL', desc: 'User enters product URL' },
-    { num: 2, title: 'Fetch Product Page', desc: 'Fetch the product/review page' },
+    { num: 2, title: 'Detect Platform', desc: 'Select website adapter & validate SSRF' },
     { num: 3, title: 'Extract Reviews', desc: 'Extract actual customer reviews' },
     { num: 4, title: 'Display Extracted', desc: 'Display extracted reviews' },
-    { num: 5, title: 'Clean & Preprocess', desc: 'Clean and preprocess each review' },
+    { num: 5, title: 'Clean & Preprocess', desc: 'Unicode normalize & preserve negations' },
     { num: 6, title: 'Predict Sentiment', desc: 'Predict sentiment for EACH review' },
     { num: 7, title: 'Classify Polarity', desc: 'Assign Positive / Negative / Neutral' },
     { num: 8, title: 'Scores & Confidence', desc: 'Calculate sentiment scores and confidence' },
-    { num: 9, title: 'Display Dashboard', desc: 'Display predictions in dashboard' },
+    { num: 9, title: 'Visual Dashboard', desc: 'Pie chart, bar chart, rating distribution' },
     { num: 10, title: 'Overall Sentiment', desc: 'Calculate overall product sentiment' },
   ];
 
-  // Dynamic domain preview from typed URL
+  // Handle CSV file upload & automatic column header detection
+  const handleCsvFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvFileName(file.name);
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const content = String(evt.target?.result || '');
+      const parsed = parseCsvRows(content);
+      if (parsed.length < 2) return;
+
+      const headers = parsed[0].map((h, i) => h || `Column_${i + 1}`);
+      const rows = parsed.slice(1);
+      setCsvHeaders(headers);
+      setCsvDataRows(rows);
+
+      // Auto-detect likely columns
+      const findCol = (regex: RegExp) => headers.find((h) => regex.test(h)) || '';
+      setCsvTextCol(
+        findCol(/^(review_?text|text|body|review|comment|content|feedback|description|summary)$/i) ||
+          findCol(/review|text|comment|body/i) ||
+          headers[0]
+      );
+      setCsvRatingCol(findCol(/^(rating|stars?|score|star_?rating|overall)$/i) || findCol(/rating|star|score/i));
+      setCsvDateCol(findCol(/^(date|review_?date|created_?at|timestamp|time)$/i) || findCol(/date|time/i));
+      setCsvAuthorCol(findCol(/^(author|author_?name|reviewer|user|username|customer|name)$/i));
+      setCsvProductCol(findCol(/^(product|product_?name|product_?title|item|title|brand)$/i));
+      setShowCsvFallback(true);
+    };
+    reader.readAsText(file);
+  };
+
+  // Run full preprocessing, sentiment analysis, aspect scoring & chart pipeline on mapped CSV columns
+  const handleProcessMappedCsv = () => {
+    if (!csvTextCol || csvDataRows.length === 0) return;
+    const textIdx = csvHeaders.indexOf(csvTextCol);
+    if (textIdx === -1) return;
+
+    const ratingIdx = csvRatingCol ? csvHeaders.indexOf(csvRatingCol) : -1;
+    const dateIdx = csvDateCol ? csvHeaders.indexOf(csvDateCol) : -1;
+    const authorIdx = csvAuthorCol ? csvHeaders.indexOf(csvAuthorCol) : -1;
+    const productIdx = csvProductCol ? csvHeaders.indexOf(csvProductCol) : -1;
+
+    const parsedRecords: ReviewRecord[] = [];
+    let detectedProductName = csvFileName.replace(/\.csv$/i, '');
+
+    for (let i = 0; i < Math.min(csvDataRows.length, 500); i++) {
+      const row = csvDataRows[i];
+      const rawText = row[textIdx] || '';
+      const { displayText, cleanedText } = preprocessReviewTextForModel(rawText);
+      if (!displayText || displayText.length < 3) continue;
+
+      const rawRating = ratingIdx !== -1 ? parseFloat(row[ratingIdx]) : NaN;
+      const rating = !isNaN(rawRating) && rawRating >= 1 && rawRating <= 5 ? Math.round(rawRating) : 5;
+      const rawDate = dateIdx !== -1 && row[dateIdx] ? row[dateIdx] : new Date().toISOString().split('T')[0];
+      const author = authorIdx !== -1 && row[authorIdx] ? row[authorIdx] : `CSV Reviewer #${i + 1}`;
+      const prodName = productIdx !== -1 && row[productIdx] ? row[productIdx] : undefined;
+      if (prodName && i === 0) detectedProductName = prodName;
+
+      const analysis = analyzeReview(cleanedText || displayText);
+      const flags: string[] = [];
+      if (analysis.linguisticFlags.sarcasmDetected) flags.push('Sarcasm & Irony');
+      if (analysis.linguisticFlags.negationInverted) flags.push('Negation Inversion');
+      if (analysis.linguisticFlags.contrastiveResolved) flags.push('Contrastive Clause');
+
+      parsedRecords.push({
+        id: `csv_${Date.now()}_${i}`,
+        userId: 'csv_upload',
+        authorName: author,
+        text: displayText,
+        review_text: displayText,
+        cleanedText,
+        rating,
+        category: detectedProductName,
+        productName: prodName || detectedProductName,
+        verified: true,
+        sentiment: analysis.overallSentiment,
+        confidence: analysis.overallConfidence,
+        sentimentScore: analysis.sentiment_score,
+        sentiment_score: analysis.sentiment_score,
+        sourceUrl: productUrl || `csv://${csvFileName}`,
+        sourceType: 'url',
+        model: analysis.transformer.modelName,
+        linguisticFlags: flags,
+        createdAt: rawDate,
+        date: rawDate,
+        aspects: analysis.aspects,
+        aspectBreakdown: analysis.aspectBreakdown,
+      });
+    }
+
+    if (parsedRecords.length === 0) return;
+
+    const posCount = parsedRecords.filter((r) => r.sentiment === 'positive').length;
+    const negCount = parsedRecords.filter((r) => r.sentiment === 'negative').length;
+    const neuCount = parsedRecords.filter((r) => r.sentiment === 'neutral').length;
+    const posPct = Math.round((posCount / parsedRecords.length) * 100);
+    const negPct = Math.round((negCount / parsedRecords.length) * 100);
+    const neuPct = Math.max(0, 100 - posPct - negPct);
+
+    const insights = generateCustomerInsights(parsedRecords);
+    const aspectScores = computeAspectScores(parsedRecords, selectedCategory);
+
+    const csvResult: UrlExtractionResult = {
+      success: true,
+      url: productUrl || `csv://${csvFileName}`,
+      domain: csvFileName,
+      productBrand: detectedProductName,
+      productTitle: `${detectedProductName} (CSV Dataset)`,
+      adapterName: 'CsvColumnMapperAdapter',
+      pageType: 'review_page',
+      totalReviews: parsedRecords.length,
+      reviewsCount: parsedRecords.length,
+      rawCountBeforeClean: csvDataRows.length,
+      dedupedCount: parsedRecords.length,
+      reviews: parsedRecords.map((r) => ({
+        id: r.id,
+        authorName: r.authorName,
+        text: r.text,
+        cleanedText: r.cleanedText,
+        rating: r.rating,
+        date: r.date,
+        verified: true,
+      })),
+      analyzedReviews: parsedRecords,
+      insights,
+      aspectScores,
+      extractionMethod: `CSV Column Mapper (${csvFileName})`,
+      extractorUsed: `CSV Column Mapper (${csvFileName})`,
+      sentimentSummary: {
+        positiveCount: posCount,
+        neutralCount: neuCount,
+        negativeCount: negCount,
+        positivePct: posPct,
+        neutralPct: neuPct,
+        negativePct: negPct,
+      },
+    };
+
+    setExtractionResult(csvResult);
+
+    onReviewsExtracted(parsedRecords, {
+      url: productUrl || `csv://${csvFileName}`,
+      domain: csvFileName,
+      title: `${detectedProductName} (CSV Dataset)`,
+    });
+    saveProductExtractionToHistory(csvResult, userId).then((saved) => {
+      if (saved && onExtractionSaved) {
+        onExtractionSaved(saved);
+      }
+    });
+    setShowCsvFallback(false);
+  };
+
+  // Dynamic domain, adapter, page-type, and product ID preview from typed URL
   const domainPreview = useMemo(() => {
     if (!productUrl.trim()) return null;
     try {
-      const u = new URL(productUrl.trim().startsWith('http') ? productUrl.trim() : `https://${productUrl.trim()}`);
-      const host = u.hostname.replace(/^www\./, '');
-      let brand = host;
-      if (host.includes('amazon.')) brand = 'Amazon';
-      else if (host.includes('walmart.com')) brand = 'Walmart';
-      else if (host.includes('bestbuy.com')) brand = 'Best Buy';
-      else if (host.includes('target.com')) brand = 'Target';
-      else if (host.includes('ebay.com')) brand = 'eBay';
-      else if (host.includes('etsy.com')) brand = 'Etsy';
-      else if (host.includes('trustpilot.com')) brand = 'Trustpilot';
-      else if (host.includes('g2.com')) brand = 'G2 Reviews';
-      else if (host.includes('shopify') || host.includes('myshopify.com')) brand = 'Shopify Store';
-      return { host, brand };
+      const normalized = productUrl.trim().startsWith('http')
+        ? productUrl.trim()
+        : `https://${productUrl.trim()}`;
+      const info = detectDomainInfo(normalized);
+      if (info.domain === 'unknown') return null;
+      return {
+        host: info.domain,
+        brand: info.platformName,
+        adapterName: info.adapterName,
+        pageType: info.pageType,
+        productId: info.productId,
+      };
     } catch {
       return null;
     }
@@ -127,8 +403,35 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
   // Handle URL Extraction & Analysis
   const handleRunUrlAnalysis = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleanUrl = productUrl.trim();
+    let cleanUrl = productUrl.trim();
     if (!cleanUrl || loading) return;
+
+    // Check if user accidentally pasted markdown or multi-line text into the URL bar
+    if (cleanUrl.includes('\n') || cleanUrl.includes('\r') || cleanUrl.startsWith('#') || cleanUrl.length > 2000) {
+      setExtractionResult({
+        success: false,
+        url: cleanUrl.slice(0, 100),
+        domain: 'Invalid URL Input',
+        totalReviews: 0,
+        reviewsCount: 0,
+        rawCountBeforeClean: 0,
+        dedupedCount: 0,
+        reviews: [],
+        analyzedReviews: [],
+        error: 'The input provided is text or markdown, not a product URL.',
+        errorReasons: [
+          'Please enter a single product link (e.g., https://www.amazon.com/dp/...)',
+          'If you want to analyze pasted review text directly, use "Paste Reviews Directly" below.',
+        ],
+      });
+      return;
+    }
+
+    // Auto-prepend https:// if domain format without protocol
+    if (!/^https?:\/\//i.test(cleanUrl) && /^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}/i.test(cleanUrl)) {
+      cleanUrl = `https://${cleanUrl}`;
+      setProductUrl(cleanUrl);
+    }
 
     setIsGlowing(true);
     setLoading(true);
@@ -155,6 +458,10 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
           domain: data.domain,
           title: data.productTitle,
         });
+        const savedRecord = await saveProductExtractionToHistory(data, userId);
+        if (savedRecord && onExtractionSaved) {
+          onExtractionSaved(savedRecord);
+        }
       }
     } catch (err: any) {
       setExtractionResult({
@@ -236,7 +543,13 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
     const avgScore =
       revs.reduce((acc, r) => acc + (r.sentiment_score ?? r.sentimentScore ?? 0), 0) / total;
     const avgConfidence = revs.reduce((acc, r) => acc + (r.confidence ?? 0.8), 0) / total;
-    const avgRating = revs.reduce((acc, r) => acc + (r.rating || 5), 0) / total;
+    const ratedOnly = revs.filter(
+      (r) => typeof r.rating === 'number' && !isNaN(r.rating) && r.rating >= 1 && r.rating <= 5
+    );
+    const avgRating =
+      ratedOnly.length > 0
+        ? ratedOnly.reduce((acc, r) => acc + r.rating, 0) / ratedOnly.length
+        : 0;
     const nss = Math.round(((pos - neg) / total) * 100);
 
     let overallLabel: 'Positive' | 'Negative' | 'Neutral' = 'Neutral';
@@ -265,19 +578,33 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
     return computeAspectScores(extractionResult.analyzedReviews, selectedCategory);
   }, [extractionResult, selectedCategory]);
 
-  // Filtered reviews for Explorer
+  // Star Rating Distribution (5★ to 1★)
+  const ratingDistribution = useMemo(() => {
+    if (!extractionResult?.analyzedReviews || extractionResult.analyzedReviews.length === 0) return [];
+    const revs = extractionResult.analyzedReviews;
+    const total = revs.length;
+    return [5, 4, 3, 2, 1].map((star) => {
+      const count = revs.filter((r) => Math.round(r.rating || 5) === star).length;
+      const pct = Math.round((count / total) * 100);
+      return { star, count, pct };
+    });
+  }, [extractionResult]);
+
+  // Filtered & sorted reviews for Explorer
   const filteredReviews = useMemo(() => {
     if (!extractionResult?.analyzedReviews) return [];
     const aspectDefs = getCategoryAspectDefinitions(selectedCategory);
 
-    return extractionResult.analyzedReviews.filter((r) => {
+    const list = extractionResult.analyzedReviews.filter((r) => {
       if (sentimentFilter !== 'all' && r.sentiment !== sentimentFilter) return false;
+      if (ratingFilter !== 'all' && Math.round(r.rating || 5) !== ratingFilter) return false;
       if (searchFilter.trim()) {
         const q = searchFilter.toLowerCase();
         if (
           !r.text.toLowerCase().includes(q) &&
           !r.authorName.toLowerCase().includes(q) &&
-          !(r.title && r.title.toLowerCase().includes(q))
+          !(r.title && r.title.toLowerCase().includes(q)) &&
+          !(r.date && r.date.toLowerCase().includes(q))
         ) {
           return false;
         }
@@ -288,7 +615,21 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
       }
       return true;
     });
-  }, [extractionResult, sentimentFilter, searchFilter, aspectFilter, selectedCategory]);
+
+    if (sortBy === 'highest_rating') {
+      return [...list].sort((a, b) => (b.rating || 0) - (a.rating || 0));
+    }
+    if (sortBy === 'lowest_rating') {
+      return [...list].sort((a, b) => (a.rating || 0) - (b.rating || 0));
+    }
+    if (sortBy === 'highest_confidence') {
+      return [...list].sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
+    }
+    if (sortBy === 'newest') {
+      return [...list].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    }
+    return list;
+  }, [extractionResult, sentimentFilter, ratingFilter, searchFilter, aspectFilter, selectedCategory, sortBy]);
 
   // CSV Export
   const handleExportCsv = () => {
@@ -374,33 +715,54 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
     }
   };
 
-  // Sliced reviews for flexible viewing limit or full viewing
+  // Paginated reviews for flexible viewing limit or full viewing
+  const totalPages = useMemo(() => {
+    if (displayLimit === 'all' || filteredReviews.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredReviews.length / displayLimit));
+  }, [filteredReviews.length, displayLimit]);
+
   const reviewsToShow = useMemo(() => {
     if (displayLimit === 'all') return filteredReviews;
-    return filteredReviews.slice(0, displayLimit);
-  }, [filteredReviews, displayLimit]);
+    const startIdx = (currentPage - 1) * displayLimit;
+    return filteredReviews.slice(startIdx, startIdx + displayLimit);
+  }, [filteredReviews, displayLimit, currentPage]);
 
-  // Sample quick-fill URLs for testing
-  const sampleProductUrls = [
+  // Supported real-world product review endpoints & retailer structures
+  const EXAMPLE_STORE_URLS = [
     {
-      label: 'Amazon Wireless Headset',
-      url: 'https://www.amazon.com/dp/B08N5WRWNW',
-      domain: 'Amazon',
+      label: 'Sony WH-1000XM5 (Amazon)',
+      url: 'https://www.amazon.com/Sony-WH-1000XM5-Canceling-Headphones/dp/B09XS7JWHH',
+      domain: 'Amazon Product',
     },
     {
-      label: 'Trustpilot Merchant Reviews',
-      url: 'https://www.trustpilot.com/review/anker.com',
-      domain: 'Trustpilot',
+      label: 'iPhone 15 (Flipkart)',
+      url: 'https://www.flipkart.com/apple-iphone-15-black-128-gb/p/itm6ac6485515ae4?pid=MOBGTAGPTB3VS24W',
+      domain: 'Flipkart Product',
     },
     {
-      label: 'Best Buy Electronics',
-      url: 'https://www.bestbuy.com/site/sony-wh-1000xm5/6505727.p',
-      domain: 'Best Buy',
+      label: 'AirPods Pro 2 (Walmart)',
+      url: 'https://www.walmart.com/ip/Apple-AirPods-Pro-2nd-Generation-with-MagSafe-Case-USB-C/5689919121',
+      domain: 'Walmart Product',
     },
     {
-      label: 'Walmart Audio Product',
-      url: 'https://www.walmart.com/ip/wireless-headphones/12345678',
-      domain: 'Walmart',
+      label: 'AirPods Pro 2 (Amazon)',
+      url: 'https://www.amazon.com/Apple-AirPods-Pro-2nd-Generation/dp/B0BDHWDR12',
+      domain: 'Amazon Product',
+    },
+    {
+      label: 'Spotify (Apple App Store)',
+      url: 'https://apps.apple.com/us/app/spotify-music-and-podcasts/id324684580',
+      domain: 'Apple App Store',
+    },
+    {
+      label: 'Counter-Strike 2 (Steam Store)',
+      url: 'https://store.steampowered.com/app/730/CounterStrike_2/',
+      domain: 'Steam Store',
+    },
+    {
+      label: 'Amazon Store (Trustpilot)',
+      url: 'https://www.trustpilot.com/review/www.amazon.com',
+      domain: 'Trustpilot JSON-LD',
     },
   ];
 
@@ -500,7 +862,7 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                   type="text"
                   value={productUrl}
                   onChange={(e) => setProductUrl(e.target.value)}
-                  placeholder="Paste product URL (e.g., https://amazon.com/dp/... or https://trustpilot.com/review/...)"
+                  placeholder="Paste product URL (e.g., https://apps.apple.com/us/app/.../id... or https://dummyjson.com/products/1)"
                   className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none"
                   disabled={loading}
                 />
@@ -510,6 +872,14 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                 <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800/80 border border-slate-700 text-[11px] font-mono text-emerald-300 shrink-0">
                   <Globe className="h-3 w-3 text-emerald-400" />
                   <span>{domainPreview.brand}</span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-indigo-300">{domainPreview.adapterName}</span>
+                  {domainPreview.productId && (
+                    <>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-amber-300">ID: {domainPreview.productId}</span>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -539,20 +909,323 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-400">
-            <span className="text-[11px] text-slate-500 font-medium">Quick examples:</span>
-            {sampleProductUrls.map((s, idx) => (
+          {/* Live Website Detection & SSRF Validation Preview Bar */}
+          {domainPreview && (
+            <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800/80 text-[11px] font-mono text-slate-300">
+              <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Detected Platform: {domainPreview.brand}</span>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span>
+                Adapter: <strong className="text-indigo-300">{domainPreview.adapterName}</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span>
+                Page Type:{' '}
+                <strong
+                  className={
+                    domainPreview.pageType === 'unsupported_page'
+                      ? 'text-rose-400'
+                      : 'text-emerald-300'
+                  }
+                >
+                  {domainPreview.pageType.replace(/_/g, ' ')}
+                </strong>
+              </span>
+              {domainPreview.productId && (
+                <>
+                  <span className="text-slate-600">|</span>
+                  <span>
+                    Product ID: <strong className="text-amber-300">{domainPreview.productId}</strong>
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-slate-500 font-medium">Quick examples:</span>
+              {EXAMPLE_STORE_URLS.map((s, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setProductUrl(s.url)}
+                  className="inline-flex items-center gap-1 rounded bg-slate-900/80 hover:bg-slate-800 border border-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:text-slate-100 transition-colors"
+                >
+                  <span>{s.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenHistoryTab && (
+                <button
+                  type="button"
+                  onClick={onOpenHistoryTab}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 transition-colors cursor-pointer"
+                >
+                  <History className="h-3 w-3 text-emerald-400" />
+                  <span>Review History ({extractionHistory.length})</span>
+                </button>
+              )}
               <button
-                key={idx}
                 type="button"
-                onClick={() => setProductUrl(s.url)}
-                className="inline-flex items-center gap-1 rounded bg-slate-900/80 hover:bg-slate-800 border border-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:text-slate-100 transition-colors"
+                onClick={() => setShowCsvFallback(!showCsvFallback)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 hover:bg-indigo-500/20 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 transition-colors"
               >
-                <span>{s.label}</span>
+                <Upload className="h-3 w-3 text-indigo-400" />
+                <span>{showCsvFallback ? 'Hide CSV Importer' : 'Upload CSV Reviews'}</span>
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setShowPlatformGuide(!showPlatformGuide)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/80 hover:bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors"
+              >
+                <Info className="h-3 w-3 text-emerald-400" />
+                <span>{showPlatformGuide ? 'Hide Adapters' : 'Supported Adapters'}</span>
+              </button>
+            </div>
           </div>
         </form>
+
+        {/* Saved Product Extractions Switcher Bar (Instant History Access without Re-Scraping) */}
+        {extractionHistory.length > 0 && (
+          <div className="mt-5 pt-4 border-t border-slate-800/80 relative z-10">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
+                <History className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Saved Product Extractions ({extractionHistory.length})</span>
+                <span className="text-[11px] font-normal text-slate-500">
+                  — Click any product below to load its saved reviews instantly without re-extracting:
+                </span>
+              </div>
+              {onOpenHistoryTab && (
+                <button
+                  type="button"
+                  onClick={onOpenHistoryTab}
+                  className="text-[11px] font-semibold text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer"
+                >
+                  Open Full Review History & Archive →
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1.5">
+              {extractionHistory.slice(0, 12).map((item) => {
+                const isActiveProduct =
+                  (extractionResult?.extractionId && extractionResult.extractionId === item.extractionId) ||
+                  (selectedExtraction?.extractionId === item.extractionId &&
+                    extractionResult?.url === item.productUrl);
+
+                return (
+                  <button
+                    key={item.extractionId}
+                    type="button"
+                    onClick={() => {
+                      if (onSelectExtraction) {
+                        onSelectExtraction(item);
+                      } else if (item.extractionResult) {
+                        setExtractionResult(item.extractionResult);
+                        setProductUrl(item.productUrl);
+                      }
+                    }}
+                    className={`group flex items-center gap-2.5 px-3 py-2 rounded-xl border text-left shrink-0 transition-all cursor-pointer ${
+                      isActiveProduct
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-white shadow-md shadow-emerald-500/10'
+                        : 'bg-slate-950/80 border-slate-800/90 hover:border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Package
+                      className={`w-4 h-4 shrink-0 ${
+                        isActiveProduct ? 'text-emerald-400' : 'text-indigo-400'
+                      }`}
+                    />
+                    <div className="min-w-0 max-w-[200px]">
+                      <div className="text-xs font-semibold truncate">{item.productName}</div>
+                      <div className="flex items-center gap-1.5 text-[10px] text-slate-400 mt-0.5">
+                        <span>{item.platform}</span>
+                        <span>·</span>
+                        <span className="text-emerald-400 font-medium">{item.reviewCount} reviews</span>
+                        {item.averageRating !== null && (
+                          <>
+                            <span>·</span>
+                            <span className="text-amber-400 font-semibold">{item.averageRating}★</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible CSV Upload & Column Mapping Panel */}
+        {showCsvFallback && (
+          <div className="mt-5 rounded-xl border border-indigo-500/30 bg-slate-950/90 p-5 space-y-4 animate-fadeIn">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <h4 className="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <FileSpreadsheet className="h-4 w-4 text-indigo-400" />
+                  <span>CSV Review Upload & Column Mapping Fallback</span>
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  When a website blocks automated extraction with CAPTCHA or login walls, upload an exported CSV file and map the columns for full NLP sentiment & aspect analysis.
+                </p>
+              </div>
+              <input
+                ref={csvFileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                onChange={handleCsvFileUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => csvFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{csvFileName ? `Change File (${csvFileName})` : 'Choose CSV File'}</span>
+              </button>
+            </div>
+
+            {csvHeaders.length > 0 && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-emerald-400 mb-1">
+                      Review Text Column *
+                    </label>
+                    <select
+                      value={csvTextCol}
+                      onChange={(e) => setCsvTextCol(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      {csvHeaders.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Star Rating Column (Optional)
+                    </label>
+                    <select
+                      value={csvRatingCol}
+                      onChange={(e) => setCsvRatingCol(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      <option value="">-- None --</option>
+                      {csvHeaders.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Review Date Column (Optional)
+                    </label>
+                    <select
+                      value={csvDateCol}
+                      onChange={(e) => setCsvDateCol(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      <option value="">-- None --</option>
+                      {csvHeaders.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Author Name Column (Optional)
+                    </label>
+                    <select
+                      value={csvAuthorCol}
+                      onChange={(e) => setCsvAuthorCol(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      <option value="">-- None --</option>
+                      {csvHeaders.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Product Name Column (Optional)
+                    </label>
+                    <select
+                      value={csvProductCol}
+                      onChange={(e) => setCsvProductCol(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      <option value="">-- None --</option>
+                      {csvHeaders.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-xs font-mono text-slate-400">
+                    Loaded <strong className="text-emerald-400">{csvDataRows.length}</strong> data rows from{' '}
+                    <strong className="text-slate-200">{csvFileName}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleProcessMappedCsv}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>Run Sentiment Analysis on {csvDataRows.length} CSV Reviews</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible Supported Platforms & Modular Adapter Architecture Panel */}
+        {showPlatformGuide && (
+          <div className="mt-5 rounded-xl border border-slate-800 bg-slate-950/90 p-5 space-y-3 animate-fadeIn">
+            <div className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
+              Modular Website Review Extraction Adapters & 5-Tier Extraction Priority
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px]">
+              {[
+                { name: 'AmazonReviewExtractor', desc: 'ASIN extraction, div[data-hook="review"], product review quotes & Rainforest/ScraperAPI support' },
+                { name: 'FlipkartReviewExtractor', desc: 'PID/ITM detection, JSON-LD review nodes, Flipkart review cards & Headless Reader fallback' },
+                { name: 'EbayReviewExtractor', desc: '/itm/ & /urw/ product reviews, .ebay-review-section & Schema.org AggregateRating' },
+                { name: 'WalmartReviewExtractor', desc: '/ip/ & /reviews/product/ item IDs, __NEXT_DATA__ SSR payload & customer review cards' },
+                { name: 'AliExpressReviewExtractor', desc: '/item/<id>.html detection, feedback list DOM & Headless Reader DOM extraction' },
+                { name: 'BestBuyReviewExtractor', desc: 'SKU extraction, .review-item-content DOM & Schema.org JSON-LD review graph' },
+                { name: 'EtsyReviewExtractor', desc: '/listing/<id> detection, [data-review-region] DOM & structured JSON-LD reviews' },
+                { name: 'GenericReviewExtractor', desc: 'Apple App Store RSS, Steam JSON API, Trustpilot __NEXT_DATA__, DummyJSON, Shopify/Judge.me/Yotpo & Schema.org' },
+              ].map((item) => (
+                <div key={item.name} className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1">
+                  <div className="font-mono font-bold text-indigo-300">{item.name}</div>
+                  <div className="text-slate-400 leading-relaxed">{item.desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. INTERACTIVE INDIVIDUAL REVIEW NLP TESTER */}
@@ -769,23 +1442,27 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
             <span className="text-xs font-mono text-emerald-400">Processing URL</span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
-              <div className="text-slate-400">1. URL Validation</div>
-              <div className="font-semibold text-emerald-300 mt-0.5">Verified URL</div>
-            </div>
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
-              <div className="text-slate-400">2. Fetch & Connect</div>
-              <div className="font-semibold text-emerald-300 mt-0.5">Browser Headers</div>
-            </div>
-            <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-3">
-              <div className="text-slate-400">3. Extraction Layer</div>
-              <div className="font-semibold text-indigo-300 mt-0.5">Real Reviews</div>
-            </div>
-            <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
-              <div className="text-slate-400">4. DistilBERT NLP</div>
-              <div className="font-semibold text-slate-300 mt-0.5">Sentiment Engine</div>
-            </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs font-mono">
+            {[
+              '✓ URL validation',
+              `✓ Platform detection${domainPreview ? ` (${domainPreview.brand})` : ''}`,
+              '✓ Source connection',
+              '⟳ Review extraction',
+              '⟳ Deduplication',
+              '⟳ Sentiment analysis',
+              '⟳ Report generation',
+            ].map((stepText, idx) => (
+              <div
+                key={idx}
+                className={`rounded-lg border p-2.5 ${
+                  idx < 3
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-indigo-500/30 bg-indigo-500/10 text-indigo-200'
+                }`}
+              >
+                {stepText}
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -797,41 +1474,95 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 shrink-0">
               <AlertTriangle className="h-6 w-6" />
             </div>
-            <div className="space-y-2">
-              <h3 className="text-base font-bold text-rose-300">
-                Unable to extract reviews from this URL.
-              </h3>
-              <p className="text-xs text-slate-400">
-                The targeted web page did not yield customer reviews via standard HTTP extraction.
+            <div className="space-y-2 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold text-rose-300">
+                  Unable to extract reviews from this URL.
+                </h3>
+                {extractionResult.httpStatus !== undefined && extractionResult.httpStatus > 0 && (
+                  <span className="rounded bg-rose-500/20 border border-rose-500/40 px-2 py-0.5 text-[11px] font-mono text-rose-300">
+                    HTTP {extractionResult.httpStatus}
+                  </span>
+                )}
+                {extractionResult.failureCategory && (
+                  <span className="rounded bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] font-mono text-slate-300">
+                    {extractionResult.failureCategory.replace(/_/g, ' ')}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-300 font-medium">
+                {extractionResult.error ||
+                  'No publicly accessible customer reviews were found on the target page.'}
               </p>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-400 pt-0.5">
+                {extractionResult.domain && (
+                  <span>
+                    Hostname: <strong className="text-slate-200">{extractionResult.domain}</strong>
+                  </span>
+                )}
+                {(extractionResult.extractorUsed || extractionResult.extractionMethod) && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Extractor:{' '}
+                      <strong className="text-slate-200">
+                        {extractionResult.extractorUsed || extractionResult.extractionMethod}
+                      </strong>
+                    </span>
+                  </>
+                )}
+                {extractionResult.contentType && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Content-Type: <strong className="text-slate-200">{extractionResult.contentType}</strong>
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* 5 Exact Reasons mandated by instructions */}
-          <div className="rounded-xl border border-rose-900/40 bg-slate-950/80 p-4 space-y-2">
-            <div className="text-xs font-semibold text-slate-300">Possible reasons:</div>
-            <ul className="space-y-1.5 text-xs text-slate-400">
-              <li className="flex items-center gap-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-                <span>Website requires JavaScript rendering</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-                <span>Reviews are not publicly available</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-                <span>Website blocks automated requests</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-                <span>URL is not a supported product/review page</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-                <span>Login is required</span>
-              </li>
-            </ul>
+          {/* Standard Possible Reasons + Specific Diagnostic Breakdown */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-rose-900/40 bg-slate-950/80 p-4 space-y-2">
+              <div className="text-xs font-semibold text-slate-300">
+                Possible reasons:
+              </div>
+              <ul className="space-y-1.5 text-xs text-slate-400">
+                {[
+                  'Website requires JavaScript rendering',
+                  'Reviews are not publicly available',
+                  'Website blocks automated requests',
+                  'URL is not a supported product/review page',
+                  'Login is required',
+                ].map((reason, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="h-1.5 w-1.5 rounded-full bg-rose-400 mt-1.5 shrink-0" />
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="rounded-xl border border-rose-900/40 bg-slate-950/80 p-4 space-y-2">
+              <div className="text-xs font-semibold text-slate-300">
+                Diagnostic Breakdown:
+              </div>
+              <ul className="space-y-1.5 text-xs text-slate-400">
+                {(extractionResult.errorReasons && extractionResult.errorReasons.length > 0
+                  ? extractionResult.errorReasons
+                  : [
+                      extractionResult.error || 'No publicly accessible customer reviews found on this URL.',
+                    ]
+                ).map((reason, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 mt-1.5 shrink-0" />
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -841,6 +1572,13 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Retry Extraction</span>
+            </button>
+            <button
+              onClick={() => setShowCsvFallback(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-medium text-emerald-300 transition-colors"
+            >
+              <Upload className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Upload CSV File (Column Mapper)</span>
             </button>
             <button
               onClick={() => setShowManualFallback(!showManualFallback)}
@@ -874,8 +1612,12 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
 
                   const parsedRecords: ReviewRecord[] = lines.map((text, idx) => {
                     const analysis = analyzeReview(text);
+                    const revId = `manual_${Date.now()}_${idx}`;
                     return {
-                      id: `manual_${Date.now()}_${idx}`,
+                      id: revId,
+                      review_id: revId,
+                      product_id: domainPreview?.host || 'manual_input',
+                      platform: domainPreview?.brand || 'Manual Input',
                       userId: 'pasted_input',
                       authorName: `Customer #${idx + 1}`,
                       text,
@@ -887,10 +1629,12 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                       sentimentScore: analysis.sentiment_score,
                       sentiment_score: analysis.sentiment_score,
                       sourceUrl: productUrl || 'Direct Input',
+                      extraction_source: 'Direct Review Paste',
                       model: 'DistilBERT Transformer',
                       linguisticFlags: [],
                       createdAt: new Date().toISOString(),
                       date: new Date().toISOString().split('T')[0],
+                      review_date: new Date().toISOString().split('T')[0],
                       aspects: analysis.aspects,
                       aspectBreakdown: analysis.aspectBreakdown,
                     };
@@ -906,9 +1650,16 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                     dedupedCount: parsedRecords.length,
                     reviews: parsedRecords.map((r) => ({
                       id: r.id,
+                      review_id: r.review_id,
+                      product_id: r.product_id,
+                      platform: r.platform,
                       authorName: r.authorName,
                       text: r.text,
+                      review_text: r.review_text,
                       rating: r.rating,
+                      review_date: r.review_date,
+                      sentiment: r.sentiment,
+                      extraction_source: r.extraction_source,
                       verified: true,
                     })),
                     analyzedReviews: parsedRecords,
@@ -934,6 +1685,27 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
       {/* 3. SUCCESS DASHBOARD & REVIEW-LEVEL RESULTS */}
       {extractionResult && extractionResult.success && (
         <div className="space-y-8 animate-fadeIn">
+          {/* Extraction Pipeline Verification Checklist */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-[11px] font-mono">
+            {[
+              '✓ URL validation',
+              `✓ Platform detection (${extractionResult.productBrand || extractionResult.domain})`,
+              `✓ Source connection (${extractionResult.pagesFetched || 1} page${(extractionResult.pagesFetched || 1) > 1 ? 's' : ''})`,
+              `✓ Review extraction (${extractionResult.reviewsCount} raw)`,
+              `✓ Deduplication (${extractionResult.dedupedCount || extractionResult.reviewsCount} unique)`,
+              '✓ Sentiment analysis',
+              '✓ Report generation',
+            ].map((item, idx) => (
+              <div
+                key={idx}
+                className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-emerald-300 font-semibold truncate"
+                title={item}
+              >
+                {item}
+              </div>
+            ))}
+          </div>
+
           {/* Metadata Card */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
@@ -959,10 +1731,26 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                   <ExternalLink className="h-4 w-4" />
                 </a>
               </h2>
-              <div className="flex items-center gap-3 text-xs text-slate-400 font-mono">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono">
                 <span>
                   Domain: <strong className="text-slate-200">{extractionResult.domain}</strong>
                 </span>
+                {extractionResult.adapterName && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Adapter: <strong className="text-indigo-300">{extractionResult.adapterName}</strong>
+                    </span>
+                  </>
+                )}
+                {extractionResult.productId && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Product ID: <strong className="text-amber-300">{extractionResult.productId}</strong>
+                    </span>
+                  </>
+                )}
                 <span>·</span>
                 <span>
                   Extracted:{' '}
@@ -973,7 +1761,20 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                   Cleaned & Deduped:{' '}
                   <strong className="text-slate-200">{extractionResult.dedupedCount}</strong>
                 </span>
+                {extractionResult.pagesFetched !== undefined && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      Pages Fetched: <strong className="text-cyan-300">{extractionResult.pagesFetched}</strong>
+                    </span>
+                  </>
+                )}
               </div>
+              {extractionResult.completenessNote && (
+                <div className="text-[11px] font-mono text-slate-400 pt-1">
+                  Scope Note: <span className="text-slate-300">{extractionResult.completenessNote}</span>
+                </div>
+              )}
             </div>
 
             {/* Actions */}
@@ -1212,6 +2013,198 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                   />
                 </div>
               </div>
+
+              {/* 3 VISUAL CHARTS: Sentiment Pie/Donut Chart, Sentiment Count Bar Chart, and Rating Distribution Chart */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-3 border-t border-slate-800/80">
+                {/* Chart 1: Sentiment Distribution Pie / Donut Chart */}
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <PieChart className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Sentiment Distribution Pie Chart</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      N = {overallProductStats.total}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-around gap-4 my-auto py-1">
+                    {(() => {
+                      const r = 38;
+                      const c = 2 * Math.PI * r;
+                      const posLen = (overallProductStats.posPct / 100) * c;
+                      const neuLen = (overallProductStats.neuPct / 100) * c;
+                      const negLen = (overallProductStats.negPct / 100) * c;
+                      return (
+                        <div className="relative h-28 w-28 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 100 100" className="h-28 w-28 -rotate-90">
+                            <circle
+                              cx="50"
+                              cy="50"
+                              r={r}
+                              fill="transparent"
+                              stroke="#1e293b"
+                              strokeWidth="14"
+                            />
+                            <circle
+                              cx="50"
+                              cy="50"
+                              r={r}
+                              fill="transparent"
+                              stroke="#10b981"
+                              strokeWidth="14"
+                              strokeDasharray={`${posLen} ${c}`}
+                              strokeDashoffset={0}
+                            />
+                            <circle
+                              cx="50"
+                              cy="50"
+                              r={r}
+                              fill="transparent"
+                              stroke="#64748b"
+                              strokeWidth="14"
+                              strokeDasharray={`${neuLen} ${c}`}
+                              strokeDashoffset={-posLen}
+                            />
+                            <circle
+                              cx="50"
+                              cy="50"
+                              r={r}
+                              fill="transparent"
+                              stroke="#f43f5e"
+                              strokeWidth="14"
+                              strokeDasharray={`${negLen} ${c}`}
+                              strokeDashoffset={-(posLen + neuLen)}
+                            />
+                          </svg>
+                          <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                            <span className="text-sm font-bold font-mono text-slate-100">
+                              {overallProductStats.posPct}%
+                            </span>
+                            <span className="text-[9px] font-mono uppercase text-emerald-400">
+                              Positive
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    <div className="space-y-2 text-xs font-mono flex-1">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                          <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                          Positive
+                        </span>
+                        <span className="text-slate-200 font-bold">{overallProductStats.posPct}%</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-slate-300">
+                          <span className="h-2.5 w-2.5 rounded-sm bg-slate-500" />
+                          Neutral
+                        </span>
+                        <span className="text-slate-200 font-bold">{overallProductStats.neuPct}%</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-rose-400">
+                          <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+                          Negative
+                        </span>
+                        <span className="text-slate-200 font-bold">{overallProductStats.negPct}%</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Chart 2: Sentiment Count Bar Chart */}
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <BarChart3 className="h-3.5 w-3.5 text-indigo-400" />
+                      <span>Sentiment Count Bar Chart</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">NLP Polarity</span>
+                  </div>
+                  <div className="space-y-3 my-auto">
+                    {[
+                      {
+                        label: 'Positive',
+                        count: overallProductStats.pos,
+                        pct: overallProductStats.posPct,
+                        color: 'bg-emerald-500',
+                        text: 'text-emerald-400',
+                      },
+                      {
+                        label: 'Neutral',
+                        count: overallProductStats.neu,
+                        pct: overallProductStats.neuPct,
+                        color: 'bg-slate-500',
+                        text: 'text-slate-300',
+                      },
+                      {
+                        label: 'Negative',
+                        count: overallProductStats.neg,
+                        pct: overallProductStats.negPct,
+                        color: 'bg-rose-500',
+                        text: 'text-rose-400',
+                      },
+                    ].map((bar) => (
+                      <div key={bar.label} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs font-mono">
+                          <span className={bar.text}>{bar.label}</span>
+                          <span className="text-slate-200 font-bold">
+                            {bar.count} reviews ({bar.pct}%)
+                          </span>
+                        </div>
+                        <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full ${bar.color} transition-all duration-500`}
+                            style={{ width: `${Math.max(bar.pct, bar.count > 0 ? 4 : 0)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Chart 3: Star Rating Distribution Chart (5★ to 1★) */}
+                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <Star className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Rating Distribution Chart</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-amber-400">
+                      Avg {overallProductStats.avgRating} ★
+                    </span>
+                  </div>
+                  <div className="space-y-2 my-auto">
+                    {ratingDistribution.map((row) => (
+                      <button
+                        key={row.star}
+                        type="button"
+                        onClick={() =>
+                          setRatingFilter(ratingFilter === row.star ? 'all' : row.star)
+                        }
+                        className={`w-full flex items-center gap-2 text-left text-[11px] font-mono rounded px-1.5 py-0.5 transition-colors ${
+                          ratingFilter === row.star
+                            ? 'bg-amber-500/20 ring-1 ring-amber-400/50'
+                            : 'hover:bg-slate-800/60'
+                        }`}
+                        title={`Click to filter ${row.star}-star reviews`}
+                      >
+                        <span className="w-8 text-amber-400 font-bold shrink-0">{row.star} ★</span>
+                        <div className="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400 transition-all duration-500"
+                            style={{ width: `${Math.max(row.pct, row.count > 0 ? 4 : 0)}%` }}
+                          />
+                        </div>
+                        <span className="w-16 text-right text-slate-300 shrink-0">
+                          {row.count} ({row.pct}%)
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1396,7 +2389,22 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={ratingFilter}
+                  onChange={(e) =>
+                    setRatingFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
+                  }
+                  className="h-8 rounded-lg border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-300 focus:outline-none"
+                >
+                  <option value="all">All Star Ratings</option>
+                  <option value={5}>5 ★ Only</option>
+                  <option value={4}>4 ★ Only</option>
+                  <option value={3}>3 ★ Only</option>
+                  <option value={2}>2 ★ Only</option>
+                  <option value={1}>1 ★ Only</option>
+                </select>
+
                 <select
                   value={aspectFilter}
                   onChange={(e) => setAspectFilter(e.target.value)}
@@ -1408,6 +2416,18 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                       {asp.aspect} ({asp.positiveCount + asp.neutralCount + asp.negativeCount})
                     </option>
                   ))}
+                </select>
+
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as any)}
+                  className="h-8 rounded-lg border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-300 focus:outline-none"
+                >
+                  <option value="default">Sort: Extraction Order</option>
+                  <option value="newest">Sort: Newest Date</option>
+                  <option value="highest_rating">Sort: Highest Rating</option>
+                  <option value="lowest_rating">Sort: Lowest Rating</option>
+                  <option value="highest_confidence">Sort: Highest Confidence</option>
                 </select>
               </div>
             </div>
@@ -1725,32 +2745,62 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
                             Structured Review Prediction:
                           </div>
                           <pre className="overflow-x-auto">
-                            {JSON.stringify(
-                              {
-                                review_text: r.text,
-                                sentiment:
-                                  r.sentiment === 'positive'
-                                    ? 'Positive'
-                                    : r.sentiment === 'negative'
-                                    ? 'Negative'
-                                    : 'Neutral',
-                                sentiment_score: r.sentiment_score ?? r.sentimentScore,
-                                confidence: r.confidence,
-                              },
-                              null,
-                              2
-                            )}
-                          </pre>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
+                              {JSON.stringify(
+                                {
+                                  review_id: r.id,
+                                  review_text: r.text,
+                                  cleaned_text: r.cleanedText || r.text,
+                                  rating: r.rating,
+                                  sentiment:
+                                    r.sentiment === 'positive'
+                                      ? 'Positive'
+                                      : r.sentiment === 'negative'
+                                      ? 'Negative'
+                                      : 'Neutral',
+                                  sentiment_score: r.sentiment_score ?? r.sentimentScore,
+                                  confidence: r.confidence,
+                                },
+                                null,
+                                2
+                              )}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Pagination Controls */}
+              {displayLimit !== 'all' && totalPages > 1 && (
+                <div className="flex items-center justify-between border-t border-slate-800 pt-4 text-xs text-slate-400">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 hover:bg-slate-900 px-3 py-1.5 font-medium text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>Previous Page</span>
+                  </button>
+                  <span className="font-mono text-slate-300">
+                    Page <strong>{currentPage}</strong> of <strong>{totalPages}</strong> ({filteredReviews.length} filtered reviews)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 hover:bg-slate-900 px-3 py-1.5 font-medium text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <span>Next Page</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               )}
             </div>
           </div>
-        </div>
-      )}
-    </div>
-  );
-};
+        )}
+      </div>
+    );
+  };

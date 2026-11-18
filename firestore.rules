@@ -114,6 +114,18 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /extraction_history/{extractionId} {
+      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update: if isValidId(extractionId) && isSignedIn() && incoming().userId == request.auth.uid;
+      allow delete: if isValidId(extractionId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    match /extraction_reviews/{extractionId} {
+      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update: if isValidId(extractionId) && isSignedIn() && incoming().userId == request.auth.uid;
+      allow delete: if isValidId(extractionId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
     match /admins/{adminId} {
       allow read, write: if isAdmin();
     }
