@@ -3,7 +3,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
@@ -27,21 +27,128 @@ service cloud.firestore {
 
     function isValidReview(data) {
       return data.keys().hasAll(['userId', 'text', 'rating', 'category', 'sentiment', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'authorName', 'text', 'rating', 'category', 'sentiment', 'confidence', 'model', 'linguisticFlags', 'createdAt', 'sourceUrl', 'productName', 'title', 'sourceType'])
-        && data.userId is string && data.userId.size() <= 128
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'authorName',
+          'text',
+          'rating',
+          'category',
+          'sentiment',
+          'confidence',
+          'sentimentScore',
+          'model',
+          'linguisticFlags',
+          'createdAt',
+          'sourceUrl',
+          'productName',
+          'title',
+          'sourceType',
+          'extractionId'
+        ])
+        && (!('id' in data) || (data.id is string && data.id.size() <= 128))
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 128))
-        && data.text is string && data.text.size() > 0 && data.text.size() <= 4000
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 4000
         && data.rating is number && data.rating >= 1 && data.rating <= 5
-        && data.category is string && data.category.size() <= 64
+        && data.category is string && data.category.size() <= 128
         && data.sentiment is string && (data.sentiment == 'positive' || data.sentiment == 'neutral' || data.sentiment == 'negative')
         && (!('confidence' in data) || (data.confidence is number && data.confidence >= 0 && data.confidence <= 1))
-        && (!('model' in data) || (data.model is string && data.model.size() <= 64))
-        && (!('linguisticFlags' in data) || (data.linguisticFlags is list && data.linguisticFlags.size() <= 10))
+        && (!('sentimentScore' in data) || (data.sentimentScore is number && data.sentimentScore >= -1 && data.sentimentScore <= 1))
+        && (!('model' in data) || (data.model is string && data.model.size() <= 128))
+        && (!('linguisticFlags' in data) || (data.linguisticFlags is list && data.linguisticFlags.size() <= 20))
         && data.createdAt is string && data.createdAt.size() <= 64
         && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
-        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 256))
-        && (!('title' in data) || (data.title is string && data.title.size() <= 256))
-        && (!('sourceType' in data) || (data.sourceType is string && (data.sourceType == 'url' || data.sourceType == 'input')));
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 512))
+        && (!('title' in data) || (data.title is string && data.title.size() <= 512))
+        && (!('sourceType' in data) || (data.sourceType is string && (data.sourceType == 'url' || data.sourceType == 'input')))
+        && (!('extractionId' in data) || (data.extractionId is string && data.extractionId.size() <= 128));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'provider', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phoneNumber', 'provider', 'lastLoginAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && (!('email' in data) || (data.email is string && data.email.size() <= 256))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 64))
+        && data.provider is string && (data.provider == 'google' || data.provider == 'email' || data.provider == 'phone' || data.provider == 'guest')
+        && data.lastLoginAt is string && data.lastLoginAt.size() <= 64;
+    }
+
+    function isValidExtractionHistory(data) {
+      return data.keys().hasAll([
+          'extractionId',
+          'userId',
+          'productUrl',
+          'productName',
+          'platform',
+          'extractionStatus',
+          'extractedAt',
+          'reviewCount'
+        ])
+        && data.keys().hasOnly([
+          'extractionId',
+          'userId',
+          'productId',
+          'productUrl',
+          'resolvedReviewUrl',
+          'productName',
+          'productImage',
+          'platform',
+          'domain',
+          'productCategory',
+          'adapterName',
+          'extractionMethod',
+          'extractionStatus',
+          'extractedAt',
+          'reviewCount',
+          'rawReviewCount',
+          'averageRating',
+          'ratedReviewsCount',
+          'sentimentCounts',
+          'aspectScores',
+          'insights'
+        ])
+        && data.extractionId is string && data.extractionId.size() >= 1 && data.extractionId.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && (!('productId' in data) || (data.productId is string && data.productId.size() <= 128))
+        && data.productUrl is string && data.productUrl.size() >= 1 && data.productUrl.size() <= 2048
+        && (!('resolvedReviewUrl' in data) || data.resolvedReviewUrl == null || (data.resolvedReviewUrl is string && data.resolvedReviewUrl.size() <= 2048))
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 512
+        && (!('productImage' in data) || data.productImage == null || (data.productImage is string && data.productImage.size() <= 2048))
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 128
+        && (!('domain' in data) || (data.domain is string && data.domain.size() <= 128))
+        && (!('productCategory' in data) || (data.productCategory is string && data.productCategory.size() <= 128))
+        && (!('adapterName' in data) || (data.adapterName is string && data.adapterName.size() <= 128))
+        && (!('extractionMethod' in data) || (data.extractionMethod is string && data.extractionMethod.size() <= 256))
+        && data.extractionStatus is string && (data.extractionStatus == 'success' || data.extractionStatus == 'partial' || data.extractionStatus == 'failed')
+        && data.extractedAt is string && data.extractedAt.size() <= 64
+        && data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 10000
+        && (!('rawReviewCount' in data) || (data.rawReviewCount is number && data.rawReviewCount >= 0 && data.rawReviewCount <= 50000))
+        && (!('averageRating' in data) || data.averageRating == null || (data.averageRating is number && data.averageRating >= 0 && data.averageRating <= 5))
+        && (!('ratedReviewsCount' in data) || (data.ratedReviewsCount is number && data.ratedReviewsCount >= 0 && data.ratedReviewsCount <= 10000))
+        && (!('sentimentCounts' in data) || data.sentimentCounts is map)
+        && (!('aspectScores' in data) || (data.aspectScores is list && data.aspectScores.size() <= 50))
+        && (!('insights' in data) || data.insights == null || data.insights is map);
+    }
+
+    function isValidExtractionReviews(data) {
+      return data.keys().hasAll(['extractionId', 'userId', 'productUrl', 'reviews', 'analyzedReviews'])
+        && data.keys().hasOnly(['extractionId', 'userId', 'productUrl', 'reviews', 'analyzedReviews'])
+        && data.extractionId is string && data.extractionId.size() >= 1 && data.extractionId.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.productUrl is string && data.productUrl.size() >= 1 && data.productUrl.size() <= 2048
+        && data.reviews is list && data.reviews.size() <= 200
+        && data.analyzedReviews is list && data.analyzedReviews.size() <= 200;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'email'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
     }
 
     match /{document=**} {
@@ -49,85 +156,120 @@ service cloud.firestore {
     }
 
     match /test/{docId} {
-      allow get: if true;
+      allow get: if isValidId(docId);
     }
 
     match /reviews/{reviewId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
 
       allow create: if isValidId(reviewId)
+        && isSignedIn()
         && isValidReview(incoming())
-        && (
-          (isSignedIn() && incoming().userId == request.auth.uid) ||
-          incoming().userId.matches('^guest_[a-zA-Z0-9_\\-]+$')
-        );
+        && incoming().userId == request.auth.uid;
 
       allow update: if isValidId(reviewId)
+        && isSignedIn()
         && isValidReview(incoming())
         && (
           isAdmin() ||
-          (isSignedIn() && existing().userId == request.auth.uid && incoming().userId == existing().userId)
+          (existing().userId == request.auth.uid && incoming().userId == existing().userId)
         );
 
-      allow delete: if isValidId(reviewId) && (
-        isAdmin() ||
-        (isSignedIn() && existing().userId == request.auth.uid)
-      );
+      allow delete: if isValidId(reviewId)
+        && isSignedIn()
+        && (isAdmin() || existing().userId == request.auth.uid);
     }
 
     match /url_reviews/{reviewId} {
-      allow get, list: if true;
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
 
       allow create: if isValidId(reviewId)
+        && isSignedIn()
         && isValidReview(incoming())
-        && (
-          (isSignedIn() && incoming().userId == request.auth.uid) ||
-          incoming().userId.matches('^guest_[a-zA-Z0-9_\\-]+$') ||
-          incoming().userId == 'url_crawler'
-        );
+        && incoming().userId == request.auth.uid;
 
       allow update: if isValidId(reviewId)
+        && isSignedIn()
         && isValidReview(incoming())
         && (
           isAdmin() ||
-          (isSignedIn() && existing().userId == request.auth.uid && incoming().userId == existing().userId)
+          (existing().userId == request.auth.uid && incoming().userId == existing().userId)
         );
 
-      allow delete: if isValidId(reviewId) && (
-        isAdmin() ||
-        (isSignedIn() && existing().userId == request.auth.uid)
-      );
+      allow delete: if isValidId(reviewId)
+        && isSignedIn()
+        && (isAdmin() || existing().userId == request.auth.uid);
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && (
-        isAdmin() ||
-        (isSignedIn() && request.auth.uid == userId) ||
-        true
-      );
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
       allow list: if isAdmin();
-      allow create, update: if isValidId(userId) && (
-        isAdmin() ||
-        (isSignedIn() && request.auth.uid == userId) ||
-        incoming().uid == userId
-      );
-      allow delete: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && (request.auth.uid == userId || isAdmin());
+
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && (request.auth.uid == userId || isAdmin());
+
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     match /extraction_history/{extractionId} {
-      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create, update: if isValidId(extractionId) && isSignedIn() && incoming().userId == request.auth.uid;
-      allow delete: if isValidId(extractionId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(extractionId)
+        && isSignedIn()
+        && isValidExtractionHistory(incoming())
+        && incoming().extractionId == extractionId
+        && incoming().userId == request.auth.uid;
+
+      allow update: if isValidId(extractionId)
+        && isSignedIn()
+        && isValidExtractionHistory(incoming())
+        && incoming().extractionId == existing().extractionId
+        && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid && incoming().userId == existing().userId)
+        );
+
+      allow delete: if isValidId(extractionId)
+        && isSignedIn()
+        && (isAdmin() || existing().userId == request.auth.uid);
     }
 
     match /extraction_reviews/{extractionId} {
-      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create, update: if isValidId(extractionId) && isSignedIn() && incoming().userId == request.auth.uid;
-      allow delete: if isValidId(extractionId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow get, list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(extractionId)
+        && isSignedIn()
+        && isValidExtractionReviews(incoming())
+        && incoming().extractionId == extractionId
+        && incoming().userId == request.auth.uid;
+
+      allow update: if isValidId(extractionId)
+        && isSignedIn()
+        && isValidExtractionReviews(incoming())
+        && incoming().extractionId == existing().extractionId
+        && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid && incoming().userId == existing().userId)
+        );
+
+      allow delete: if isValidId(extractionId)
+        && isSignedIn()
+        && (isAdmin() || existing().userId == request.auth.uid);
     }
 
     match /admins/{adminId} {
-      allow read, write: if isAdmin();
+      allow get, list: if isValidId(adminId) && isAdmin();
+      allow create, update: if isValidId(adminId) && isAdmin() && isValidAdminDoc(incoming());
+      allow delete: if isValidId(adminId) && isAdmin();
     }
   }
 }

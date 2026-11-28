@@ -157,6 +157,8 @@ export interface UrlExtractionResult {
   extractionId?: string;
   extractedAt?: string;
   url: string;
+  canonicalUrl?: string;
+  canonicalProductKey?: string;
   sourceUrl?: string;
   resolvedReviewUrl?: string;
   domain: string;
@@ -198,7 +200,9 @@ export interface UrlExtractionResult {
   product?: {
     name: string;
     id?: string;
+    canonical_key?: string;
     url: string;
+    canonical_url?: string;
     image?: string;
     resolved_review_url?: string;
     source: string;
@@ -234,7 +238,9 @@ export interface ProductExtractionHistoryRecord {
   extractionId: string;
   userId: string;
   productId: string;
+  canonicalProductKey?: string;
   productUrl: string;
+  canonicalUrl?: string;
   resolvedReviewUrl?: string;
   productName: string;
   productImage?: string;
@@ -284,4 +290,6 @@ export interface ChatMessage {
   modelUsed?: string;
   roleType?: string;
 }
+
+
 

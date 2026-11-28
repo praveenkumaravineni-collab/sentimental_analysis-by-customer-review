@@ -15,7 +15,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 3500;
 export const MAX_REVIEW_PAGES = 10;
 export const MAX_REVIEWS = 500;
 
-// Clean review text by removing boilerplate, HTML tags, and normalizing spacing
+// Clean review text by removing boilerplate, HTML tags, UI chrome, and normalizing spacing
 export function cleanReviewText(rawText: string): string {
   if (!rawText) return '';
   const cleaned = rawText
@@ -33,7 +33,9 @@ export function cleanReviewText(rawText: string): string {
     .replace(/Helpful\s*Report/gi, '')
     .replace(/\b\d+\s+people found this helpful\b/gi, '')
     .replace(/\bOne person found this helpful\b/gi, '')
-    .replace(/\bRead more\b/gi, '')
+    .replace(/\b(?:Read more|Show more|See more|Translate review to English|Translate review|Translated by Google|See original|Show original)\b/gi, '')
+    .replace(/\bHelpful\?\s*(?:Yes|No)?\s*(?:\(\d+\))?/gi, '')
+    .replace(/\bReport(?:\s+abuse)?\s*$/gi, '')
     .replace(/\bReviewed in (the )?[A-Za-z\s]+ on [A-Za-z0-9,\s]+\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -404,7 +406,126 @@ export interface WebsiteClassification {
   adapterName: string;
   pageType: 'product_page' | 'review_page' | 'unsupported_page';
   productId?: string;
+  canonicalUrl?: string;
+  canonicalProductKey?: string;
   isSupported: boolean;
+}
+
+const TRACKING_AND_SESSION_PARAMS = new Set([
+  'ref',
+  'ref_',
+  'tag',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'twclid',
+  'ttclid',
+  'dclid',
+  'mc_cid',
+  'mc_eid',
+  '_ga',
+  '_gl',
+  'yclid',
+  'igsh',
+  'igshid',
+  'si',
+  'spm',
+  'scm',
+  'pvid',
+  'algo_pvid',
+  'algo_exp_id',
+  'btsid',
+  'ws_ab_test',
+  'pd_rd_i',
+  'pd_rd_r',
+  'pd_rd_w',
+  'pd_rd_wg',
+  'pf_rd_i',
+  'pf_rd_m',
+  'pf_rd_p',
+  'pf_rd_r',
+  'pf_rd_s',
+  'pf_rd_t',
+  'qid',
+  'sr',
+  'th',
+  'psc',
+  'dib',
+  'dib_tag',
+  'keywords',
+  'crid',
+  'sprefix',
+  'otracker',
+  'otracker1',
+  'ssid',
+  'qH',
+  'store',
+  'srno',
+  'iid',
+  'ppt',
+  'ppn',
+  'cmpid',
+  'affid',
+  'affextparam1',
+  'affextparam2',
+  'sort',
+  'sortby',
+  'sort_by',
+  'order',
+  'page',
+  'pagenumber',
+  'p',
+  'pg',
+  'offset',
+  'limit',
+  'filter',
+  'filterbystar',
+  'reviewertype',
+]);
+
+// Strip tracking, affiliate, sort, pagination, and session query parameters to produce a clean canonical product URL
+export function canonicalizeProductUrl(rawUrl: string): {
+  canonicalUrl: string;
+  normalizedHostname: string;
+  cleanedPathname: string;
+} {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const normalizedHostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    // Strip Amazon path ref=... suffix (e.g. /dp/B09XS7JWHH/ref=sr_1_1)
+    let cleanedPathname = parsed.pathname.replace(/\/ref=[^/?#]+/gi, '');
+    if (cleanedPathname.length > 1) {
+      cleanedPathname = cleanedPathname.replace(/\/+$/, '');
+    }
+
+    const retainedParams = new URLSearchParams();
+    parsed.searchParams.forEach((val, key) => {
+      const lowerKey = key.toLowerCase();
+      if (
+        lowerKey.startsWith('utm_') ||
+        lowerKey.startsWith('aff_') ||
+        lowerKey.startsWith('pd_rd_') ||
+        lowerKey.startsWith('pf_rd_') ||
+        lowerKey.startsWith('amz_') ||
+        lowerKey.startsWith('fk_') ||
+        TRACKING_AND_SESSION_PARAMS.has(lowerKey)
+      ) {
+        return;
+      }
+      // Keep essential product-identifying query parameters (e.g., pid, id, skuId, item, variant)
+      if (/^(?:pid|id|skuid|sku|item|itemid|product_id|productid|asin)$/i.test(lowerKey)) {
+        retainedParams.set(key, val);
+      }
+    });
+
+    const queryStr = retainedParams.toString();
+    const canonicalUrl = `${parsed.protocol}//${parsed.hostname.toLowerCase()}${cleanedPathname}${
+      queryStr ? `?${queryStr}` : ''
+    }`;
+    return { canonicalUrl, normalizedHostname, cleanedPathname };
+  } catch {
+    return { canonicalUrl: rawUrl, normalizedHostname: 'unknown', cleanedPathname: '/' };
+  }
 }
 
 export interface ReviewExtractorAdapter {
@@ -533,8 +654,21 @@ export class GenericReviewExtractor implements ReviewExtractorAdapter {
     return true;
   }
   extractProductId(url: URL): string | undefined {
-    const segments = url.pathname.split('/').filter(Boolean);
-    return segments.length > 0 ? segments[segments.length - 1].slice(0, 40) : undefined;
+    // Check query params for explicit product or SKU identifier first
+    for (const param of ['pid', 'product_id', 'productId', 'sku', 'skuId', 'item', 'itemId', 'id']) {
+      const val = url.searchParams.get(param);
+      if (val && val.trim().length >= 2) return val.trim().slice(0, 64);
+    }
+    const cleanedPath = url.pathname.replace(/\/ref=[^/?#]+/gi, '');
+    const segments = cleanedPath
+      .split('/')
+      .filter(Boolean)
+      .filter((s) => !/^(?:reviews?|customer-reviews|product-reviews|ratings|feedback|page|\d+)$/i.test(s));
+    if (segments.length > 0) {
+      return segments[segments.length - 1].replace(/\.(?:html?|php|aspx?|json)$/i, '').slice(0, 64);
+    }
+    const allSegments = cleanedPath.split('/').filter(Boolean);
+    return allSegments.length > 0 ? allSegments[allSegments.length - 1].slice(0, 64) : undefined;
   }
   extractFromHtml($: cheerio.CheerioAPI, hostname: string) {
     return extractFromDom($, hostname);
@@ -561,12 +695,12 @@ export function selectWebsiteExtractor(rawUrl: string): ReviewExtractorAdapter {
   return new GenericReviewExtractor();
 }
 
-// Detect domain, platform, modular adapter, page type (product_page | review_page | unsupported_page), and product ID
+// Detect domain, platform, modular adapter, page type (product_page | review_page | unsupported_page), canonical URL, and canonical product key
 export function detectDomainInfo(rawUrl: string): WebsiteClassification {
   try {
     const parsed = new URL(rawUrl);
-    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    const pathname = parsed.pathname.toLowerCase();
+    const { canonicalUrl, normalizedHostname: hostname, cleanedPathname } = canonicalizeProductUrl(rawUrl);
+    const pathname = cleanedPathname.toLowerCase();
 
     let platformName = hostname;
     let adapterName = 'GenericReviewExtractor';
@@ -581,13 +715,13 @@ export function detectDomainInfo(rawUrl: string): WebsiteClassification {
       platformName = 'Trustpilot';
       adapterName = 'TrustpilotReviewExtractor';
       const m = parsed.pathname.match(/\/review\/([^/?#]+)/i);
-      if (m) productId = m[1];
+      if (m) productId = m[1].toLowerCase();
     } else if (hostname.includes('apple.com')) {
       platformName = 'Apple App Store';
       adapterName = 'AppleAppStoreReviewExtractor';
-      const m = parsed.pathname.match(/id(\d+)/i);
+      const m = parsed.pathname.match(/id(\d+)/i) || parsed.href.match(/id=(\d+)/i);
       if (m) productId = `id${m[1]}`;
-    } else if (hostname.includes('steampowered.com')) {
+    } else if (hostname.includes('steampowered.com') || hostname.includes('steamcommunity.com')) {
       platformName = 'Steam Store';
       adapterName = 'SteamReviewExtractor';
       const m = parsed.pathname.match(/\/app\/(\d+)/i);
@@ -595,31 +729,54 @@ export function detectDomainInfo(rawUrl: string): WebsiteClassification {
     } else if (hostname.includes('wordpress.org')) {
       platformName = 'WordPress Directory';
       adapterName = 'WordPressReviewExtractor';
-      const m = parsed.pathname.match(/\/plugins\/([^/?#]+)/i);
-      if (m) productId = m[1];
+      const m = parsed.pathname.match(/\/(?:plugins|support\/plugin)\/([^/?#]+)/i);
+      if (m) productId = m[1].toLowerCase();
     } else if (hostname.includes('dummyjson.com')) {
       platformName = 'DummyJSON Store';
       adapterName = 'DummyJsonReviewExtractor';
       const m = parsed.pathname.match(/\/products\/(\d+)/i);
       if (m) productId = m[1];
+    } else if (hostname.includes('ycombinator.com')) {
+      platformName = 'Hacker News';
+      adapterName = 'HackerNewsReviewExtractor';
+      const idParam = parsed.searchParams.get('id');
+      if (idParam) productId = idParam;
     } else if (hostname.includes('target.com')) {
       platformName = 'Target';
+      const m = parsed.pathname.match(/\/-\/A-(\d+)/i);
+      if (m) productId = `A-${m[1]}`;
     } else if (hostname.includes('myntra.com')) {
       platformName = 'Myntra';
+      const m = parsed.pathname.match(/\/(\d{6,12})\/buy/i);
+      if (m) productId = m[1];
     } else if (hostname.includes('nykaa.com')) {
       platformName = 'Nykaa';
+      const m = parsed.pathname.match(/\/(?:p|product-reviews)\/(\d+)/i);
+      if (m) productId = m[1];
     } else if (hostname.includes('meesho.com')) {
       platformName = 'Meesho';
+      const m = parsed.pathname.match(/\/p\/([a-z0-9]+)/i);
+      if (m) productId = m[1];
     } else if (hostname.includes('newegg.')) {
       platformName = 'Newegg';
+      const m = parsed.pathname.match(/\/p\/([A-Z0-9-]+)/i);
+      if (m) productId = m[1];
     } else if (hostname.includes('g2.com')) {
       platformName = 'G2 Reviews';
+      const m = parsed.pathname.match(/\/products\/([^/]+)/i);
+      if (m) productId = m[1];
     } else if (hostname.includes('capterra.com')) {
       platformName = 'Capterra';
+      const m = parsed.pathname.match(/\/p\/(\d+)\//i);
+      if (m) productId = m[1];
     } else if (hostname.includes('yelp.com')) {
       platformName = 'Yelp';
-    } else if (hostname.includes('myshopify.com') || hostname.includes('shopify')) {
-      platformName = 'Shopify Store';
+      const m = parsed.pathname.match(/\/biz\/([^/?#]+)/i);
+      if (m) productId = m[1];
+    } else if (hostname.includes('myshopify.com') || hostname.includes('shopify') || pathname.includes('/products/')) {
+      platformName = hostname.includes('myshopify.com') ? 'Shopify Store' : hostname.split('.')[0].charAt(0).toUpperCase() + hostname.split('.')[0].slice(1);
+      const m = parsed.pathname.match(/\/products\/([^/?#]+)/i);
+      if (m) productId = m[1];
     } else {
       const parts = hostname.split('.');
       if (parts.length > 1) {
@@ -627,21 +784,46 @@ export function detectDomainInfo(rawUrl: string): WebsiteClassification {
       }
     }
 
+    if (!productId) {
+      productId = new GenericReviewExtractor().extractProductId(parsed);
+    }
+
     // Classify page type: review_page vs product_page vs unsupported_page
     let pageType: 'product_page' | 'review_page' | 'unsupported_page' = 'product_page';
+    const isBareHomepage =
+      (pathname === '/' || pathname === '') &&
+      !parsed.searchParams.has('id') &&
+      !parsed.searchParams.has('pid') &&
+      !parsed.searchParams.has('product_id') &&
+      !hostname.includes('dummyjson.com');
+    const isSearchResultsPage =
+      (pathname === '/s' && parsed.searchParams.has('k')) ||
+      /(?:^|\/)(?:search|catalogsearch|find)(?:\/|$)/i.test(pathname) ||
+      (parsed.searchParams.has('q') && !productId);
+
     if (
-      /\/(?:product-reviews|customer-reviews|reviews?|ratings|feedback|support\/plugin\/[^/]+\/reviews)\b/i.test(pathname) ||
+      /\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|woff2?)$/i.test(pathname) ||
+      /(?:^|\/)(?:login|signin|signup|register|cart|viewcart|bag|basket|checkout|account|wishlist|orders|privacy|terms|help|contact|about)(?:\/|$)/i.test(
+        pathname
+      ) ||
+      isBareHomepage ||
+      isSearchResultsPage
+    ) {
+      pageType = 'unsupported_page';
+    } else if (
+      /\/(?:product-reviews|customer-reviews|reviews?|ratings|feedback|support\/plugin\/[^/]+\/reviews)\b/i.test(
+        pathname
+      ) ||
       hostname.includes('trustpilot.com') ||
       parsed.hash.toLowerCase().includes('review')
     ) {
       pageType = 'review_page';
-    } else if (
-      /\.(?:jpg|jpeg|png|gif|webp|svg|pdf|zip|mp4|mp3|css|js|woff2?)$/i.test(pathname) ||
-      /(?:^|\/)(?:login|signin|signup|register|cart|checkout|account|privacy|terms|help)(?:\/|$)/i.test(pathname) ||
-      (pathname === '/s' && parsed.searchParams.has('k'))
-    ) {
-      pageType = 'unsupported_page';
     }
+
+    const normalizedIdOrPath = (productId || pathname.replace(/^\/+|\/+$/g, '') || 'root')
+      .toLowerCase()
+      .replace(/[^a-z0-9-_./]/g, '-');
+    const canonicalProductKey = `${hostname}::${normalizedIdOrPath}`;
 
     return {
       domain: hostname,
@@ -649,6 +831,8 @@ export function detectDomainInfo(rawUrl: string): WebsiteClassification {
       adapterName,
       pageType,
       productId,
+      canonicalUrl,
+      canonicalProductKey,
       isSupported: pageType !== 'unsupported_page',
     };
   } catch {
@@ -670,8 +854,23 @@ export function resolveDedicatedReviewUrl(parsedUrl: URL, domainInfo: WebsiteCla
     const pid = parsedUrl.searchParams.get('pid');
     return `https://www.flipkart.com${reviewsPath}${pid ? `?pid=${encodeURIComponent(pid)}` : ''}`;
   }
-  if (domainInfo.adapterName === 'EbayReviewExtractor' && domainInfo.productId && !parsedUrl.pathname.includes('/product-reviews/')) {
+  if (
+    domainInfo.adapterName === 'EbayReviewExtractor' &&
+    domainInfo.productId &&
+    !parsedUrl.pathname.includes('/product-reviews/')
+  ) {
     return `https://www.ebay.com/urw/product/product-reviews/${domainInfo.productId}`;
+  }
+  if (
+    domainInfo.adapterName === 'WalmartReviewExtractor' &&
+    domainInfo.productId &&
+    !parsedUrl.pathname.includes('/reviews/product/')
+  ) {
+    return `https://www.walmart.com/reviews/product/${domainInfo.productId}`;
+  }
+  if (host.includes('nykaa.com') && domainInfo.productId && parsedUrl.pathname.includes('/p/')) {
+    const reviewsPath = parsedUrl.pathname.replace('/p/', '/product-reviews/');
+    return `https://www.nykaa.com${reviewsPath}`;
   }
   if (host.includes('apple.com') && domainInfo.productId) {
     const appId = domainInfo.productId.replace(/^id/i, '');
@@ -683,9 +882,11 @@ export function resolveDedicatedReviewUrl(parsedUrl: URL, domainInfo: WebsiteCla
     return `https://store.steampowered.com/appreviews/${domainInfo.productId}?json=1&filter=recent&num_per_page=40`;
   }
   if (host.includes('wordpress.org') && domainInfo.productId) {
-    return `https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]=${encodeURIComponent(domainInfo.productId)}`;
+    return `https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]=${encodeURIComponent(
+      domainInfo.productId
+    )}`;
   }
-  return parsedUrl.href;
+  return domainInfo.canonicalUrl || parsedUrl.href;
 }
 
 function isSchemaReviewType(typeVal: unknown): boolean {
@@ -1131,6 +1332,20 @@ export function extractFromDom($: cheerio.CheerioAPI, hostname: string): { produ
 
       if (!rawQuote || cleanReviewText(rawQuote).length < 10) return;
 
+      // Identify the Amazon Product Insights aspect category (e.g., "Quality", "Sound quality", "Comfort") if inside #rh_controls_aspect_*
+      const aspectSection = linkEl.closest('[id^="rh_controls_aspect_"]');
+      let aspectLabel = '';
+      if (aspectSection.length > 0) {
+        const aspectText = aspectSection.text().replace(/\s+/g, ' ').trim();
+        const aspectMatch =
+          aspectText.match(/customers mention\s+"([^"]+)"/i) ||
+          aspectText.match(/customers mention\s+([a-zA-Z\s]+?),/i);
+        if (aspectMatch && aspectMatch[1]) {
+          const rawAspect = aspectMatch[1].trim();
+          aspectLabel = rawAspect.charAt(0).toUpperCase() + rawAspect.slice(1);
+        }
+      }
+
       seenAmazonReviewIds.add(revId);
       const nlp = analyzeReview(rawQuote);
       const inferredRating =
@@ -1144,10 +1359,20 @@ export function extractFromDom($: cheerio.CheerioAPI, hostname: string): { produ
           ? 2
           : 3;
 
+      const formattedHighlight = highlightPhrase
+        ? `${highlightPhrase.charAt(0).toUpperCase()}${highlightPhrase.slice(1)}`
+        : undefined;
+      const finalTitle =
+        aspectLabel && formattedHighlight && aspectLabel.toLowerCase() !== formattedHighlight.toLowerCase()
+          ? `${aspectLabel}: "${formattedHighlight}"`
+          : formattedHighlight || (aspectLabel ? `${aspectLabel} Review Excerpt` : undefined);
+
       reviews.push({
         id: `amz_${revId}`,
-        authorName: `Amazon Verified Buyer (${revId.slice(0, 6)})`,
-        title: highlightPhrase ? `${highlightPhrase.charAt(0).toUpperCase()}${highlightPhrase.slice(1)}` : undefined,
+        authorName: aspectLabel
+          ? `Amazon Verified Buyer (${aspectLabel} · #${revId.slice(0, 6)})`
+          : `Amazon Verified Buyer (#${revId.slice(0, 6)})`,
+        title: finalTitle,
         text: rawQuote,
         reviewText: rawQuote,
         rating: inferredRating,
@@ -2659,6 +2884,75 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
           }
         }
 
+        // 3e. Universal Multi-Page Review Pagination (follow rel="next" or review pagination links for the same product)
+        if (extractedList.length > 0 && pagesFetched < 3) {
+          let current$ = $;
+          let currentBaseUrl = finalRedirectedUrl || parsedUrl.href;
+          const visitedPageUrls = new Set<string>([
+            parsedUrl.href,
+            finalRedirectedUrl,
+            domainInfo.canonicalUrl || parsedUrl.href,
+          ]);
+
+          while (pagesFetched < 3 && extractedList.length < MAX_REVIEWS) {
+            const nextHref =
+              current$('link[rel="next"]').attr('href') ||
+              current$('a[rel="next"], a.next, a.next-page, .pagination a[aria-label*="Next" i], [data-hook="see-all-reviews-link-foot"]')
+                .first()
+                .attr('href');
+            if (!nextHref) {
+              paginationStopReason = 'no_more_pages';
+              break;
+            }
+            let nextFullUrl = '';
+            try {
+              nextFullUrl = new URL(nextHref, currentBaseUrl).href;
+            } catch {
+              break;
+            }
+            if (!nextFullUrl || visitedPageUrls.has(nextFullUrl)) {
+              paginationStopReason = 'no_more_pages';
+              break;
+            }
+            // Verify next page belongs to the same domain and product
+            const nextInfo = detectDomainInfo(nextFullUrl);
+            if (
+              nextInfo.domain !== domainInfo.domain ||
+              nextInfo.pageType === 'unsupported_page' ||
+              (domainInfo.productId && nextInfo.productId && nextInfo.productId !== domainInfo.productId)
+            ) {
+              break;
+            }
+
+            visitedPageUrls.add(nextFullUrl);
+            await new Promise((r) => setTimeout(r, 150));
+            try {
+              const nextRes = await safeFetchUrl(nextFullUrl, { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+              if (nextRes.status < 200 || nextRes.status >= 300 || !nextRes.bodyText || nextRes.bodyText.length < 100) {
+                break;
+              }
+              const next$ = cheerio.load(nextRes.bodyText);
+              const nextBatch: ExtractedReview[] = [
+                ...extractFromJsonLd(next$).reviews,
+                ...extractFromMicrodata(next$),
+                ...extractFromEmbeddedJson(next$, domainInfo.domain).reviews,
+                ...extractFromDom(next$, domainInfo.domain).reviews,
+              ];
+              if (nextBatch.length === 0) {
+                paginationStopReason = 'no_more_pages';
+                break;
+              }
+              extractedList.push(...nextBatch);
+              pagesFetched++;
+              current$ = next$;
+              currentBaseUrl = nextRes.finalUrl || nextFullUrl;
+              paginationStopReason = pagesFetched >= 3 ? 'source_limit_reached' : 'no_more_pages';
+            } catch {
+              break;
+            }
+          }
+        }
+
         if (methodsUsed.length > 0) {
           method = methodsUsed.join(' + ');
         } else {
@@ -3459,6 +3753,8 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
     return {
       success: false,
       url: parsedUrl.href,
+      canonicalUrl: domainInfo.canonicalUrl || parsedUrl.href,
+      canonicalProductKey: domainInfo.canonicalProductKey,
       sourceUrl: finalRedirectedUrl || parsedUrl.href,
       resolvedReviewUrl,
       domain: domainInfo.domain,
@@ -3486,7 +3782,9 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
       product: {
         name: detectedTitle || detectedBrand || domainInfo.domain,
         id: domainInfo.productId,
+        canonical_key: domainInfo.canonicalProductKey,
         url: parsedUrl.href,
+        canonical_url: domainInfo.canonicalUrl || parsedUrl.href,
         resolved_review_url: resolvedReviewUrl,
         source: domainInfo.domain,
         platform: domainInfo.platformName,
@@ -3528,6 +3826,8 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
     return Boolean(displayText && displayText.trim().length >= 3);
   });
 
+  const canonicalProductId = domainInfo.productId || domainInfo.canonicalProductKey || domainInfo.domain;
+
   const analyzedReviews: ReviewRecord[] = nonEmptyDedupedList.map((item, idx) => {
     const { displayText, cleanedText } = preprocessReviewTextForModel(item.text);
     const analysis = analyzeReview(cleanedText || displayText);
@@ -3551,7 +3851,7 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
     return {
       id: revId,
       review_id: revId,
-      product_id: domainInfo.productId || domainInfo.domain,
+      product_id: canonicalProductId,
       platform: domainInfo.platformName,
       userId: 'url_crawler',
       authorName: item.authorName,
@@ -3569,7 +3869,7 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
       confidence: analysis.overallConfidence,
       sentimentScore: finalScore,
       sentiment_score: finalScore,
-      sourceUrl: parsedUrl.href,
+      sourceUrl: domainInfo.canonicalUrl || parsedUrl.href,
       sourceType: 'url',
       model: analysis.transformer.modelName,
       linguisticFlags: flags,
@@ -3634,7 +3934,7 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
       ...(rawItem || {}),
       id: ar.id,
       review_id: ar.id,
-      product_id: domainInfo.productId || domainInfo.domain,
+      product_id: canonicalProductId,
       platform: domainInfo.platformName,
       authorName: ar.authorName,
       title: ar.title,
@@ -3656,6 +3956,8 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
   return {
     success: true,
     url: parsedUrl.href,
+    canonicalUrl: domainInfo.canonicalUrl || parsedUrl.href,
+    canonicalProductKey: domainInfo.canonicalProductKey,
     sourceUrl: finalRedirectedUrl || parsedUrl.href,
     resolvedReviewUrl,
     domain: domainInfo.domain,
@@ -3693,7 +3995,9 @@ export async function scrapeAndAnalyzeProductUrl(url: string): Promise<UrlExtrac
     product: {
       name: detectedTitle || detectedBrand || domainInfo.domain,
       id: domainInfo.productId,
+      canonical_key: domainInfo.canonicalProductKey,
       url: parsedUrl.href,
+      canonical_url: domainInfo.canonicalUrl || parsedUrl.href,
       resolved_review_url: resolvedReviewUrl,
       image: detectedImage,
       source: domainInfo.domain,

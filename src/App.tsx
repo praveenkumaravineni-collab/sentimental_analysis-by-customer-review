@@ -24,6 +24,7 @@ import {
   deleteRemoteInputReview,
   deleteRemoteUrlReview,
   fetchExtractionHistory,
+  fetchRemoteInputReviews,
   logOut,
   subscribeToAuth,
   testConnection,
@@ -93,21 +94,34 @@ export default function App() {
     };
   }, []);
 
-  // Load saved product extraction history when application is opened, refreshed, or user signs in
+  // Load saved product extraction history and manual input reviews when application is opened, refreshed, or user signs in
   useEffect(() => {
     let cancelled = false;
-    const loadSavedHistory = async () => {
+    const loadSavedHistoryAndReviews = async () => {
       const userId = currentUser?.uid || 'guest_local';
       try {
-        const savedHistory = await fetchExtractionHistory(userId);
+        const [savedHistory, savedInputRevs] = await Promise.all([
+          fetchExtractionHistory(userId),
+          fetchRemoteInputReviews(),
+        ]);
         if (!cancelled) {
           setExtractionHistory(savedHistory);
+          if (savedInputRevs.length > 0) {
+            setInputReviewsDataset(savedInputRevs);
+          }
+          // If no product extraction is currently active in the session, keep urlReviewsDataset clean
+          // or synchronized with the active selectedExtraction so old reviews from different products never mix together.
+          if (savedHistory.length === 0) {
+            setSelectedExtraction(null);
+            setUrlReviewsDataset([]);
+            setProductMetadata(null);
+          }
         }
       } catch (err) {
-        console.warn('Error loading extraction history:', err);
+        console.warn('Error loading extraction history or Firestore reviews:', err);
       }
     };
-    loadSavedHistory();
+    loadSavedHistoryAndReviews();
     return () => {
       cancelled = true;
     };

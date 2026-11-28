@@ -3,8 +3,6 @@ import {
   Bot,
   Check,
   Copy,
-  Cpu,
-  Layers,
   Send,
   Sparkles,
   Trash2,
@@ -23,7 +21,9 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [roleType, setRoleType] = useState<'NLP Specialist' | 'Feedback Analyst' | 'ML Engineer'>('NLP Specialist');
-  const [modelChoice, setModelChoice] = useState<'gemini-3.8-flash' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite'>('gemini-3.8-flash');
+  const [modelChoice, setModelChoice] = useState<
+    'gemini-3.8-flash' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite'
+  >('gemini-3.8-flash');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -76,7 +76,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: newHistory.map(m => ({
+          messages: newHistory.map((m) => ({
             role: m.role,
             content: m.content,
           })),
@@ -99,7 +99,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
         roleType: data.roleType || roleType,
       };
 
-      setMessages(prev => [...prev, modelMsg]);
+      setMessages((prev) => [...prev, modelMsg]);
     } catch (err: any) {
       console.warn('Chat notice:', err?.message || err);
       setErrorMsg(err.message || 'An error occurred while contacting Gemini');
@@ -114,16 +114,16 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
       text: 'How does DistilBERT self-attention resolve sarcastic phrases like "What a masterpiece! Broke in 2 hours" compared to TF-IDF n-grams?',
     },
     {
-      label: 'Negation Inversion Mechanics',
-      text: 'Explain the mathematical difference between bidirectional attention weights and simple Bag-of-Words inversion for "not bad at all".',
-    },
-    {
       label: 'Battery Life Churn Interventions',
       text: 'Our temporal analytics show -9 Net Sentiment Score on Battery Life. What concrete product interventions should we prioritize?',
     },
     {
       label: 'PyTorch Fine-Tuning Pipeline',
       text: 'Provide a production PyTorch code snippet to fine-tune DistilBERT on customer reviews with Hugging Face Trainer and evaluate F1 score.',
+    },
+    {
+      label: 'Contrastive Clause Resolution',
+      text: 'Explain how contrastive conjunction weighting handles "Great camera quality, but battery drains in 3 hours" during aspect extraction.',
     },
   ];
 
@@ -142,11 +142,11 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                   Sentix NLP Intelligence Assistant
                 </h3>
                 <span className="font-mono text-[10px] text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-1.5 py-0.5 rounded">
-                  Google Gemini 3.8 / 3.1
+                  @google/genai
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Multi-Turn Architecture, Sentiment Engineering & Telemetry Reasoning
+                Multi-Turn Architecture, Sentiment Engineering & Actionable Feedback Synthesis
               </p>
             </div>
           </div>
@@ -204,7 +204,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                 }`}
                 title="General tasks: Balanced speed and intelligence"
               >
-                3.8 Flash (General)
+                3.8 Flash
               </button>
               <button
                 onClick={() => setModelChoice('gemini-3.1-pro-preview')}
@@ -213,9 +213,9 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                     ? 'bg-slate-800 text-purple-400 shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
-                title="Complex tasks: Deep mathematical & architectural reasoning with resilient fallback"
+                title="Complex tasks: Deep mathematical & architectural reasoning"
               >
-                3.1 Pro (Complex)
+                3.1 Pro
               </button>
               <button
                 onClick={() => setModelChoice('gemini-3.1-flash-lite')}
@@ -226,7 +226,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                 }`}
                 title="Fast tasks: Sub-second low-latency inference"
               >
-                3.1 Lite (Fast)
+                3.1 Lite
               </button>
             </div>
           </div>
@@ -243,7 +243,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                 How can Sentix NLP Intelligence assist you today?
               </h4>
               <p className="mt-1 max-w-md text-xs text-slate-400">
-                Ask about DistilBERT attention layers, TF-IDF n-gram vectors, sarcasm heuristics, aspect-based sentiment, or production code recipes.
+                Ask about DistilBERT attention layers, TF-IDF vectors, sarcasm heuristics, business churn recommendations, or production code recipes.
               </p>
 
               {/* Starter Prompt Chips */}
@@ -292,7 +292,7 @@ export const GeminiChatModal: React.FC<GeminiChatModalProps> = ({ isOpen, onClos
                       <div className="flex items-center gap-1.5 font-mono">
                         <span className="text-indigo-400">{msg.roleType || roleType}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="text-slate-500">{msg.modelUsed || modelChoice}</span>
+                        <span className="text-emerald-400">{msg.modelUsed || modelChoice}</span>
                       </div>
                       <button
                         onClick={() => handleCopy(msg.content, msg.id)}

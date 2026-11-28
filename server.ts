@@ -6,11 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { analyzeReview } from './src/lib/nlpEngine.ts';
 import {
-  computeAspectScores,
-  deduplicateReviews,
   detectDomainInfo,
-  generateCustomerInsights,
-  preprocessReviewTextForModel,
   scrapeAndAnalyzeProductUrl,
 } from './src/lib/serverReviewExtractor.ts';
 import {
@@ -126,18 +122,16 @@ async function handleUrlReviewExtractionRequest(req: Request, res: Response) {
       });
     }
 
-    // Auto-prepend https:// if domain is entered without protocol
-    if (!/^https?:\/\//i.test(targetUrl)) {
-      if (/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}/i.test(targetUrl)) {
-        targetUrl = `https://${targetUrl}`;
-      } else {
-        return res.status(400).json({
-          success: false,
-          error: 'Please enter a valid URL starting with http:// or https://',
-          message: 'Please enter a valid URL starting with http:// or https://',
-          errorReasons: ['Invalid URL protocol or domain structure'],
-        });
-      }
+    // Auto-prepend https:// if user entered a domain without protocol (e.g. amazon.com/dp/...)
+    if (!/^https?:\/\//i.test(targetUrl) && /^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(\/.*)?$/i.test(targetUrl)) {
+      targetUrl = `https://${targetUrl}`;
+    } else if (!/^https?:\/\//i.test(targetUrl)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please enter a valid URL starting with http:// or https://',
+        message: 'Please enter a valid URL starting with http:// or https://',
+        errorReasons: ['Invalid URL protocol or domain structure'],
+      });
     }
 
     let safeHostname = 'unknown';
@@ -146,255 +140,30 @@ async function handleUrlReviewExtractionRequest(req: Request, res: Response) {
     } catch {
       safeHostname = 'invalid-url';
     }
-    // Return cached analysis if valid and forceRefresh is not requested
-    const cacheKey = targetUrl.toLowerCase();
+    const initialDomainInfo = detectDomainInfo(targetUrl);
+    // Return cached analysis for the exact canonical product if valid and forceRefresh is not requested
+    const cacheKey = (
+      initialDomainInfo.canonicalProductKey ||
+      initialDomainInfo.canonicalUrl ||
+      targetUrl
+    ).toLowerCase();
     if (!forceRefresh && URL_CACHE_TTL_MS > 0) {
       const cachedEntry = urlAnalysisCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
-        console.log(`[Review Extractor API] Serving cached URL analysis for hostname=${safeHostname}`);
+        console.log(
+          `[Review Extractor API] Serving cached URL analysis for hostname=${safeHostname} | key=${cacheKey}`
+        );
         return res.status(200).json({ ...cachedEntry.payload, cached: true });
       }
     }
 
-    console.log(`[Review Extractor API] Processing URL extraction request for hostname=${safeHostname}`);
+    console.log(
+      `[Review Extractor API] Processing URL extraction request for hostname=${safeHostname} | canonicalKey=${
+        initialDomainInfo.canonicalProductKey || 'unknown'
+      }`
+    );
 
-    let result: UrlExtractionResult = await scrapeAndAnalyzeProductUrl(targetUrl);
-
-    // When standard HTTP / DOM extraction is blocked by anti-bot protections on a valid product/review URL,
-    // use Gemini 3.8 Flash with URL Context & Google Search Grounding if GEMINI_API_KEY is configured in Settings > Secrets.
-    const activeGemini = getServerGeminiClient();
-    if (
-      !result.success &&
-      activeGemini &&
-      result.failureCategory !== 'security_blocked' &&
-      result.failureCategory !== 'invalid_url' &&
-      result.pageType !== 'unsupported_page'
-    ) {
-      try {
-        const domainInfo = detectDomainInfo(targetUrl);
-        const prompt = `Inspect the product page at ${targetUrl} (Platform: ${domainInfo.platformName}${
-          domainInfo.productId ? `, Product ID: ${domainInfo.productId}` : ''
-        }) using URL Context and Google Search grounding.
-Extract ONLY real, publicly accessible customer reviews written by actual buyers for this exact product.
-NEVER fabricate, invent, or generate synthetic reviews. If no real customer reviews can be found publicly for this exact product, return an empty "reviews" array.
-Return ONLY a valid JSON object matching this exact schema (no markdown fences):
-{
-  "productTitle": "Exact product name",
-  "reviews": [
-    {
-      "id": "review_id_or_index",
-      "authorName": "Reviewer display name",
-      "title": "Review headline if present",
-      "text": "Verbatim customer review text",
-      "rating": 5,
-      "date": "YYYY-MM-DD or date string",
-      "verified": true
-    }
-  ]
-}`;
-
-        const candidateConfigs: Array<{ model: string; tools?: Array<Record<string, unknown>>; label: string }> = [
-          { model: 'gemini-3.1-flash-lite', tools: [{ urlContext: {} }], label: 'Gemini 3.1 Flash Lite URL Context' },
-          { model: 'gemini-3.8-flash', tools: [{ urlContext: {} }], label: 'Gemini 3.8 Flash URL Context' },
-          { model: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite' },
-        ];
-
-        let rawOut = '';
-        let usedGeminiLabel = 'Gemini URL Context';
-        let lastGemErrorMsg = '';
-
-        for (const candidate of candidateConfigs) {
-          try {
-            const geminiRes = await activeGemini.models.generateContent({
-              model: candidate.model,
-              contents: prompt,
-              config: candidate.tools ? { tools: candidate.tools } : undefined,
-            });
-            rawOut = (geminiRes.text ?? '').trim();
-            if (rawOut) {
-              usedGeminiLabel = candidate.label;
-              break;
-            }
-          } catch (candidateErr: any) {
-            lastGemErrorMsg = String(candidateErr?.message || candidateErr || '');
-            if (lastGemErrorMsg.includes('RESOURCE_EXHAUSTED') || lastGemErrorMsg.includes('429')) {
-              break;
-            }
-          }
-        }
-
-        if (!rawOut && (lastGemErrorMsg.includes('RESOURCE_EXHAUSTED') || lastGemErrorMsg.includes('429'))) {
-          result.errorReasons = [
-            ...(result.errorReasons || []),
-            'Gemini API free-tier quota reached (429 RESOURCE_EXHAUSTED). Upgrading to a paid tier increases your quota — you can select a billing-enabled API key in the Settings > Secrets panel.',
-          ];
-        }
-
-        const jsonMatch = rawOut.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsedJson = JSON.parse(jsonMatch[0]);
-          const rawReviews = Array.isArray(parsedJson?.reviews) ? parsedJson.reviews : [];
-          const geminiExtracted: ExtractedReview[] = [];
-
-          for (let i = 0; i < rawReviews.length; i++) {
-            const item = rawReviews[i];
-            const rawText = String(item?.text || item?.reviewText || '').trim();
-            const { displayText, cleanedText } = preprocessReviewTextForModel(rawText);
-            if (displayText.length >= 5) {
-              geminiExtracted.push({
-                id: item?.id ? String(item.id) : `gem_${Date.now()}_${i}`,
-                authorName: String(item?.authorName || item?.author || 'Verified Customer').trim(),
-                title: item?.title ? String(item.title).trim() : undefined,
-                text: displayText,
-                reviewText: displayText,
-                cleanedText,
-                rating: Math.max(1, Math.min(5, Math.round(Number(item?.rating) || 5))),
-                date: item?.date ? String(item.date) : undefined,
-                reviewDate: item?.date ? String(item.date) : null,
-                verified: Boolean(item?.verified ?? true),
-                sourceDomain: domainInfo.domain,
-              });
-            }
-          }
-
-          const deduped = deduplicateReviews(geminiExtracted);
-          if (deduped.length > 0) {
-            const productTitle =
-              (parsedJson?.productTitle && String(parsedJson.productTitle).trim()) ||
-              result.productTitle ||
-              domainInfo.platformName;
-
-            const analyzedReviews: ReviewRecord[] = deduped.map((item, idx) => {
-              const { displayText, cleanedText } = preprocessReviewTextForModel(item.text);
-              const analysis = analyzeReview(cleanedText || displayText);
-              const flags: string[] = [];
-              if (analysis.linguisticFlags.sarcasmDetected) flags.push('Sarcasm & Irony');
-              if (analysis.linguisticFlags.negationInverted) flags.push('Negation Inversion');
-              if (analysis.linguisticFlags.contrastiveResolved) flags.push('Contrastive Clause');
-              if (
-                (item.rating >= 4 && analysis.overallSentiment === 'negative') ||
-                (item.rating <= 2 && analysis.overallSentiment === 'positive')
-              ) {
-                flags.push(`Rating/Sentiment Mismatch (${item.rating}★ vs ${analysis.overallSentiment})`);
-              }
-
-              return {
-                id: item.id || `url_rev_${Date.now()}_${idx}`,
-                userId: 'url_crawler',
-                authorName: item.authorName || `Reviewer #${idx + 1}`,
-                title: item.title,
-                text: displayText,
-                cleanedText,
-                review_text: displayText,
-                rating: item.rating,
-                verified: item.verified ?? true,
-                category: result.productCategory || 'Electronics',
-                sentiment: analysis.overallSentiment,
-                confidence: analysis.overallConfidence,
-                sentimentScore: analysis.sentiment_score,
-                sentiment_score: analysis.sentiment_score,
-                sourceUrl: targetUrl,
-                model: analysis.transformer.modelName,
-                linguisticFlags: flags,
-                createdAt: item.date || new Date().toISOString(),
-                date: item.date || new Date().toISOString().split('T')[0],
-                aspects: analysis.aspects,
-                aspectBreakdown: analysis.aspectBreakdown,
-              };
-            });
-
-            const total = analyzedReviews.length;
-            const posCount = analyzedReviews.filter((r) => r.sentiment === 'positive').length;
-            const negCount = analyzedReviews.filter((r) => r.sentiment === 'negative').length;
-            const neuCount = total - posCount - negCount;
-            const posPct = Math.round((posCount / total) * 100);
-            const negPct = Math.round((negCount / total) * 100);
-            const neuPct = Math.max(0, 100 - posPct - negPct);
-            const nss = Math.round(((posCount - negCount) / total) * 100);
-            const avgRating = Number(
-              (analyzedReviews.reduce((s, r) => s + (r.rating || 5), 0) / total).toFixed(1)
-            );
-            const aspectScores = computeAspectScores(analyzedReviews, (result.productCategory as any) || 'Electronics');
-            const insights = generateCustomerInsights(analyzedReviews);
-            const methodLabel = `${domainInfo.adapterName} (${usedGeminiLabel})`;
-
-            const normalizedAnalyzedReviews: ReviewRecord[] = analyzedReviews.map((ar) => ({
-              ...ar,
-              review_id: ar.id,
-              product_id: domainInfo.productId || 'unknown',
-              platform: domainInfo.platformName,
-              review_text: ar.text,
-              review_date: ar.date || null,
-              extraction_source: methodLabel,
-            }));
-
-            const normalizedDeduped: ExtractedReview[] = deduped.map((d, idx) => ({
-              ...d,
-              review_id: normalizedAnalyzedReviews[idx]?.id || d.id,
-              product_id: domainInfo.productId || 'unknown',
-              platform: domainInfo.platformName,
-              review_text: d.text,
-              review_date: d.date || null,
-              sentiment: normalizedAnalyzedReviews[idx]?.sentiment || 'neutral',
-              extraction_source: methodLabel,
-            }));
-
-            result = {
-              ...result,
-              success: true,
-              productTitle,
-              productId: domainInfo.productId,
-              pageType: domainInfo.pageType,
-              adapterName: domainInfo.adapterName,
-              reviewsCount: rawReviews.length,
-              rawCountBeforeClean: rawReviews.length,
-              dedupedCount: normalizedDeduped.length,
-              totalReviews: normalizedDeduped.length,
-              reviews: normalizedDeduped,
-              analyzedReviews: normalizedAnalyzedReviews,
-              aspectScores,
-              insights,
-              extractionMethod: methodLabel,
-              extractorUsed: methodLabel,
-              error: undefined,
-              errorReasons: undefined,
-              product: {
-                name: productTitle,
-                id: domainInfo.productId,
-                url: targetUrl,
-                source: domainInfo.domain,
-                page_type: domainInfo.pageType,
-                adapter: domainInfo.adapterName,
-              },
-              extraction: {
-                status: 'success',
-                method: methodLabel,
-                adapter: domainInfo.adapterName,
-                reviews_fetched: rawReviews.length,
-                reviews_analyzed: normalizedDeduped.length,
-                has_more_reviews: false,
-                pages_fetched: 1,
-                stop_reason: 'no_more_pages',
-                completeness_note: `Extracted ${normalizedDeduped.length} accessible reviews via ${methodLabel}.`,
-              },
-              summary: {
-                positive: posCount,
-                negative: negCount,
-                neutral: neuCount,
-                positive_percentage: posPct,
-                negative_percentage: negPct,
-                neutral_percentage: neuPct,
-                net_sentiment_score: nss,
-                average_rating: avgRating,
-              },
-              message: `Successfully extracted and analyzed ${normalizedDeduped.length} customer reviews from ${domainInfo.platformName}.`,
-            };
-          }
-        }
-      } catch {
-        // Handled gracefully via result.errorReasons without emitting raw error JSON to console
-      }
-    }
+    const result: UrlExtractionResult = await scrapeAndAnalyzeProductUrl(targetUrl);
 
     console.log(
       `[Review Extractor API] Completed hostname=${safeHostname} | httpStatus=${result.httpStatus ?? 0} | extractor="${
@@ -418,7 +187,7 @@ Return ONLY a valid JSON object matching this exact schema (no markdown fences):
         ...(rawRev || {}),
         id: ar.id,
         review_id: ar.review_id || ar.id,
-        product_id: ar.product_id || result.productId || 'unknown',
+        product_id: ar.product_id || result.productId || result.canonicalProductKey || 'unknown',
         platform: ar.platform || result.productBrand || result.domain,
         authorName: ar.authorName,
         author: ar.authorName,
@@ -447,6 +216,8 @@ Return ONLY a valid JSON object matching this exact schema (no markdown fences):
     const responsePayload = {
       ...result,
       source_url: result.sourceUrl || result.url,
+      canonical_url: result.canonicalUrl || initialDomainInfo.canonicalUrl || result.url,
+      canonical_product_key: result.canonicalProductKey || initialDomainInfo.canonicalProductKey,
       product_name: result.productTitle || result.productBrand || result.domain,
       total_reviews: result.totalReviews ?? result.reviewsCount ?? 0,
       sentiment: {
@@ -459,7 +230,8 @@ Return ONLY a valid JSON object matching this exact schema (no markdown fences):
     };
 
     if (result.success && URL_CACHE_TTL_MS > 0) {
-      urlAnalysisCache.set(cacheKey, {
+      const resolvedKey = (result.canonicalProductKey || cacheKey).toLowerCase();
+      urlAnalysisCache.set(resolvedKey, {
         expiresAt: Date.now() + URL_CACHE_TTL_MS,
         payload: responsePayload,
       });
@@ -1412,7 +1184,11 @@ app.post('/api/auth/phone-otp/verify', (req: Request, res: Response) => {
 // 2. Google Gemini Multi-Turn Chat Proxy
 app.post('/api/chat', async (req: Request, res: Response) => {
   try {
-    const { messages, modelChoice = 'gemini-3.8-flash', roleType = 'NLP Specialist' } = req.body;
+    const {
+      messages,
+      modelChoice = 'gemini-3.8-flash',
+      roleType = 'NLP Specialist',
+    } = req.body;
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'messages array is required' });
@@ -1456,17 +1232,11 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'No valid user turn in conversation' });
     }
 
-    // Active @google/genai model selection
-    // Basic / General Text Tasks: 'gemini-3.8-flash'
-    // Complex Text Tasks: 'gemini-3.1-pro-preview'
-    // Fast / Lite Tasks: 'gemini-3.1-flash-lite'
     let chosenModel = 'gemini-3.8-flash';
     if (modelChoice === 'gemini-3.1-pro-preview') {
       chosenModel = 'gemini-3.1-pro-preview';
     } else if (modelChoice === 'gemini-3.1-flash-lite') {
       chosenModel = 'gemini-3.1-flash-lite';
-    } else {
-      chosenModel = 'gemini-3.8-flash';
     }
 
     const activeChatAi = getServerGeminiClient();
@@ -1479,12 +1249,10 @@ app.post('/api/chat', async (req: Request, res: Response) => {
 
     let responseText = '';
     let usedModel = chosenModel;
-    const chatModelCandidates = Array.from(
-      new Set([chosenModel, 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest'])
-    );
+    const chatModels = [chosenModel, 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
     let lastChatError: any = null;
 
-    for (const candidateModel of chatModelCandidates) {
+    for (const candidateModel of chatModels) {
       try {
         const response = await activeChatAi.models.generateContent({
           model: candidateModel,
@@ -1494,9 +1262,11 @@ app.post('/api/chat', async (req: Request, res: Response) => {
           },
         });
         responseText = response.text || '';
-        usedModel = candidateModel;
-        lastChatError = null;
-        break;
+        if (responseText) {
+          usedModel = candidateModel;
+          lastChatError = null;
+          break;
+        }
       } catch (candidateErr: any) {
         lastChatError = candidateErr;
       }

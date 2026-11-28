@@ -381,11 +381,10 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
 
   // Dynamic domain, adapter, page-type, and product ID preview from typed URL
   const domainPreview = useMemo(() => {
-    if (!productUrl.trim()) return null;
+    const raw = productUrl.trim();
+    if (!raw) return null;
     try {
-      const normalized = productUrl.trim().startsWith('http')
-        ? productUrl.trim()
-        : `https://${productUrl.trim()}`;
+      const normalized = raw.startsWith('http') ? raw : `https://${raw}`;
       const info = detectDomainInfo(normalized);
       if (info.domain === 'unknown') return null;
       return {
@@ -428,7 +427,7 @@ export const UrlAnalysisTab: React.FC<UrlAnalysisTabProps> = ({
     }
 
     // Auto-prepend https:// if domain format without protocol
-    if (!/^https?:\/\//i.test(cleanUrl) && /^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}/i.test(cleanUrl)) {
+    if (!/^https?:\/\//i.test(cleanUrl) && /^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(\/.*)?$/i.test(cleanUrl)) {
       cleanUrl = `https://${cleanUrl}`;
       setProductUrl(cleanUrl);
     }

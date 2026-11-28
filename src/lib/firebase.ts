@@ -6,7 +6,6 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   RecaptchaVerifier,
-  sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
@@ -17,38 +16,27 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocFromServer,
   getDocs,
   getFirestore,
   query,
   setDoc,
   where,
 } from 'firebase/firestore';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
 import {
   ProductExtractionHistoryRecord,
   ReviewRecord,
   UrlExtractionResult,
 } from '../types/nlp.ts';
 
-// Your web app's Firebase configuration
-export const firebaseConfig = {
-  apiKey: "AIzaSyCxbkxnstziZeY_g13vzgCGHD82D_z5n1A",
-  authDomain: "sentix-analysis.firebaseapp.com",
-  projectId: "sentix-analysis",
-  storageBucket: "sentix-analysis.firebasestorage.app",
-  messagingSenderId: "970395193448",
-  appId: "1:970395193448:web:3d64553758408dd9db6bdd"
-};
+// Provisioned Firebase configuration from firebase-applet-config.json
+export const firebaseConfig = firebaseAppletConfig;
 
-// Initialize Firebase SDK
+// Initialize Firebase SDK with provisioned database ID
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = (() => {
-  try {
-    return getFirestore(app);
-  } catch {
-    return null as any;
-  }
-})();
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export const OperationType = {
   CREATE: 'create',
@@ -87,21 +75,35 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || [],
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
     },
     operationType,
     path,
   };
-  console.warn('Firestore Error: ', JSON.stringify(errInfo));
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Boot test connection
+function isPermissionDeniedError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions');
+}
+
+// Validate connection to Firestore on boot
 export async function testConnection(): Promise<boolean> {
-  return true;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration. The client is offline.');
+    }
+    return false;
+  }
 }
 
 // Authenticated user session storage key
@@ -142,8 +144,34 @@ export function setStoredAuthUser(user: AppUser | null): void {
   }
 }
 
-export async function saveUserProfileToFirestore(_user: AppUser): Promise<void> {
-  return;
+function sanitizeDocId(id: string): string {
+  const cleaned = String(id || `doc_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 120);
+  return cleaned || `doc_${Date.now()}`;
+}
+
+export async function saveUserProfileToFirestore(user: AppUser): Promise<void> {
+  if (!db || !auth.currentUser || auth.currentUser.uid !== user.uid) return;
+  const docId = sanitizeDocId(user.uid);
+  const path = `users/${docId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      uid: docId,
+      email: String(user.email || '').slice(0, 256),
+      displayName: String(user.displayName || 'Verified User').slice(0, 128),
+      provider: user.provider,
+      lastLoginAt: new Date().toISOString().slice(0, 64),
+    };
+    if (user.phoneNumber) {
+      payload.phoneNumber = String(user.phoneNumber).slice(0, 64);
+    }
+    await setDoc(doc(db, 'users', docId), payload, { merge: true });
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
 }
 
 // Guest session helper
@@ -255,17 +283,106 @@ const LOCAL_HISTORY_PREFIX = 'sentix_extraction_history_';
 const EXTRACTION_HISTORY_COLLECTION = 'extraction_history';
 const EXTRACTION_REVIEWS_COLLECTION = 'extraction_reviews';
 
+// Helper to build a strict schema-compliant Firestore review document matching firestore.rules
+function toFirestoreReviewDoc(
+  review: ReviewRecord,
+  uid: string,
+  defaultSourceType: 'input' | 'url'
+): { docId: string; data: Record<string, unknown> } {
+  const docId = sanitizeDocId(review.id || `rev_${Date.now()}`);
+  const ratingNum =
+    typeof review.rating === 'number' && !isNaN(review.rating)
+      ? Math.max(1, Math.min(5, Math.round(review.rating)))
+      : 5;
+  const confNum =
+    typeof review.confidence === 'number' && !isNaN(review.confidence)
+      ? Math.max(0, Math.min(1, Number(review.confidence)))
+      : 0.85;
+  const scoreVal = review.sentimentScore ?? review.sentiment_score;
+  const sentimentScoreNum =
+    typeof scoreVal === 'number' && !isNaN(scoreVal)
+      ? Math.max(-1, Math.min(1, Number(scoreVal)))
+      : 0;
+
+  const data: Record<string, unknown> = {
+    id: docId,
+    userId: String(uid).slice(0, 128),
+    authorName: String(review.authorName || 'Customer').slice(0, 128),
+    text: String(review.text || review.review_text || 'Review').slice(0, 4000),
+    rating: ratingNum,
+    category: String(review.category || 'Electronics').slice(0, 128),
+    sentiment:
+      review.sentiment === 'positive' || review.sentiment === 'negative' || review.sentiment === 'neutral'
+        ? review.sentiment
+        : 'neutral',
+    confidence: confNum,
+    sentimentScore: sentimentScoreNum,
+    model: String(review.model || 'DistilBERT Transformer').slice(0, 128),
+    linguisticFlags: Array.isArray(review.linguisticFlags)
+      ? review.linguisticFlags.slice(0, 20).map((f) => String(f))
+      : [],
+    createdAt: String(review.createdAt || review.date || new Date().toISOString()).slice(0, 64),
+    sourceType: review.sourceType === 'url' || review.sourceType === 'input' ? review.sourceType : defaultSourceType,
+  };
+
+  if (review.sourceUrl) {
+    data.sourceUrl = String(review.sourceUrl).slice(0, 2048);
+  }
+  if (review.productName) {
+    data.productName = String(review.productName).slice(0, 512);
+  }
+  if (review.title) {
+    data.title = String(review.title).slice(0, 512);
+  }
+  if (review.extractionId) {
+    data.extractionId = String(review.extractionId).slice(0, 128);
+  }
+
+  return { docId, data };
+}
+
 // ==========================================
 // 1. INPUT REVIEWS (Manual & Batch Input)
 // ==========================================
 export async function fetchRemoteInputReviews(): Promise<ReviewRecord[]> {
+  const merged = new Map<string, ReviewRecord>();
+
   try {
     const cached = localStorage.getItem(LOCAL_INPUT_REVIEWS_KEY);
-    if (cached) return JSON.parse(cached);
+    if (cached) {
+      const parsed: ReviewRecord[] = JSON.parse(cached);
+      for (const r of parsed) {
+        if (r && r.id) merged.set(r.id, r);
+      }
+    }
   } catch {
     // ignore
   }
-  return [];
+
+  if (db && auth.currentUser) {
+    const path = 'reviews';
+    try {
+      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as ReviewRecord;
+        const id = d.id || docSnap.id;
+        if (!merged.has(id)) {
+          merged.set(id, {
+            ...d,
+            id,
+            linguisticFlags: Array.isArray(d.linguisticFlags) ? d.linguisticFlags : [],
+          });
+        }
+      });
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  }
+
+  return Array.from(merged.values());
 }
 
 // Backward compatibility alias
@@ -279,6 +396,18 @@ export async function persistInputReviewToFirestore(review: ReviewRecord): Promi
     localStorage.setItem(LOCAL_INPUT_REVIEWS_KEY, JSON.stringify(updated));
   } catch {
     // ignore
+  }
+
+  if (db && auth.currentUser) {
+    const { docId, data } = toFirestoreReviewDoc(review, auth.currentUser.uid, 'input');
+    const path = `reviews/${docId}`;
+    try {
+      await setDoc(doc(db, 'reviews', docId), data);
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    }
   }
 }
 
@@ -298,20 +427,48 @@ export async function deleteRemoteInputReview(reviewId: string): Promise<void> {
   } catch {
     // ignore
   }
+
+  if (db && auth.currentUser) {
+    const docId = sanitizeDocId(reviewId);
+    const path = `reviews/${docId}`;
+    try {
+      await deleteDoc(doc(db, 'reviews', docId));
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    }
+  }
 }
 
 export const deleteRemoteReview = deleteRemoteInputReview;
 
 export async function clearAllRemoteInputReviews(): Promise<number> {
+  let count = 0;
   try {
     const raw = localStorage.getItem(LOCAL_INPUT_REVIEWS_KEY);
-    const count = raw ? JSON.parse(raw).length : 0;
+    count = raw ? JSON.parse(raw).length : 0;
     localStorage.removeItem(LOCAL_INPUT_REVIEWS_KEY);
-    return count;
   } catch {
     localStorage.removeItem(LOCAL_INPUT_REVIEWS_KEY);
-    return 0;
   }
+
+  if (db && auth.currentUser) {
+    const path = 'reviews';
+    try {
+      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
+      const snap = await getDocs(q);
+      for (const docSnap of snap.docs) {
+        await deleteDoc(doc(db, path, docSnap.id));
+      }
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    }
+  }
+
+  return count;
 }
 
 export const clearAllRemoteReviews = clearAllRemoteInputReviews;
@@ -320,13 +477,44 @@ export const clearAllRemoteReviews = clearAllRemoteInputReviews;
 // 2. URL REVIEWS (Live Studio Product URL)
 // ==========================================
 export async function fetchRemoteUrlReviews(): Promise<ReviewRecord[]> {
+  const merged = new Map<string, ReviewRecord>();
+
   try {
     const cached = localStorage.getItem(LOCAL_URL_REVIEWS_KEY);
-    if (cached) return JSON.parse(cached);
+    if (cached) {
+      const parsed: ReviewRecord[] = JSON.parse(cached);
+      for (const r of parsed) {
+        if (r && r.id) merged.set(r.id, r);
+      }
+    }
   } catch {
     // ignore
   }
-  return [];
+
+  if (db && auth.currentUser) {
+    const path = 'url_reviews';
+    try {
+      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as ReviewRecord;
+        const id = d.id || docSnap.id;
+        if (!merged.has(id)) {
+          merged.set(id, {
+            ...d,
+            id,
+            linguisticFlags: Array.isArray(d.linguisticFlags) ? d.linguisticFlags : [],
+          });
+        }
+      });
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  }
+
+  return Array.from(merged.values());
 }
 
 export async function persistUrlReviewToFirestore(review: ReviewRecord): Promise<void> {
@@ -338,11 +526,23 @@ export async function persistUrlReviewToFirestore(review: ReviewRecord): Promise
   } catch {
     // ignore
   }
+
+  if (db && auth.currentUser) {
+    const { docId, data } = toFirestoreReviewDoc(review, auth.currentUser.uid, 'url');
+    const path = `url_reviews/${docId}`;
+    try {
+      await setDoc(doc(db, 'url_reviews', docId), data);
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    }
+  }
 }
 
 export async function persistBulkUrlReviewsToFirestore(reviews: ReviewRecord[]): Promise<number> {
   let savedCount = 0;
-  for (const r of reviews) {
+  for (const r of reviews.slice(0, 100)) {
     try {
       await persistUrlReviewToFirestore(r);
       savedCount++;
@@ -366,18 +566,46 @@ export async function deleteRemoteUrlReview(reviewId: string): Promise<void> {
   } catch {
     // ignore
   }
+
+  if (db && auth.currentUser) {
+    const docId = sanitizeDocId(reviewId);
+    const path = `url_reviews/${docId}`;
+    try {
+      await deleteDoc(doc(db, 'url_reviews', docId));
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    }
+  }
 }
 
 export async function clearAllRemoteUrlReviews(): Promise<number> {
+  let count = 0;
   try {
     const raw = localStorage.getItem(LOCAL_URL_REVIEWS_KEY);
-    const count = raw ? JSON.parse(raw).length : 0;
+    count = raw ? JSON.parse(raw).length : 0;
     localStorage.removeItem(LOCAL_URL_REVIEWS_KEY);
-    return count;
   } catch {
     localStorage.removeItem(LOCAL_URL_REVIEWS_KEY);
-    return 0;
   }
+
+  if (db && auth.currentUser) {
+    const path = 'url_reviews';
+    try {
+      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
+      const snap = await getDocs(q);
+      for (const docSnap of snap.docs) {
+        await deleteDoc(doc(db, path, docSnap.id));
+      }
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    }
+  }
+
+  return count;
 }
 
 // ============================================================================
@@ -387,7 +615,7 @@ export async function clearAllRemoteUrlReviews(): Promise<number> {
 // ============================================================================
 
 function getHistoryStorageKey(userId?: string): string {
-  const effectiveUser = userId || getStoredAuthUser()?.uid || 'guest_local';
+  const effectiveUser = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
   return `${LOCAL_HISTORY_PREFIX}${effectiveUser}`;
 }
 
@@ -430,9 +658,10 @@ export function buildHistoryRecordFromExtraction(
   result: UrlExtractionResult,
   userId?: string
 ): ProductExtractionHistoryRecord {
-  const effectiveUserId = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
-  const extractionId =
-    result.extractionId || `ext_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+  const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
+  const extractionId = sanitizeDocId(
+    result.extractionId || `ext_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`
+  );
 
   const analyzedReviews: ReviewRecord[] = (result.analyzedReviews || []).map((r) => ({
     ...r,
@@ -494,8 +723,10 @@ export function buildHistoryRecordFromExtraction(
   return {
     extractionId,
     userId: effectiveUserId,
-    productId: result.productId || result.domain || 'product',
+    productId: result.productId || result.canonicalProductKey || result.domain || 'product',
+    canonicalProductKey: result.canonicalProductKey,
     productUrl: result.url || result.sourceUrl || '',
+    canonicalUrl: result.canonicalUrl || result.url || result.sourceUrl || '',
     resolvedReviewUrl: result.resolvedReviewUrl,
     productName,
     productImage,
@@ -537,7 +768,7 @@ export async function saveProductExtractionToHistory(
     return null;
   }
 
-  const effectiveUserId = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
+  const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
   let record = buildHistoryRecordFromExtraction(result, effectiveUserId);
 
   // 1. Persist to Server-Side Relational Database (/api/history -> /data/extraction_history.json)
@@ -568,38 +799,63 @@ export async function saveProductExtractionToHistory(
   ];
   writeLocalHistoryRecords(updatedLocal, effectiveUserId);
 
-  // Also append reviews to url_reviews cache while keeping all previous products' reviews
+  // Keep active url_reviews cache scoped strictly to the currently extracted product (all historical products remain in LOCAL_HISTORY_PREFIX)
   try {
-    const rawUrlRevs = localStorage.getItem(LOCAL_URL_REVIEWS_KEY);
-    const existingUrlRevs: ReviewRecord[] = rawUrlRevs ? JSON.parse(rawUrlRevs) : [];
-    const existingIds = new Set(existingUrlRevs.map((r) => r.id));
-    const newRevs = record.analyzedReviews.filter((r) => !existingIds.has(r.id));
-    localStorage.setItem(
-      LOCAL_URL_REVIEWS_KEY,
-      JSON.stringify([...newRevs, ...existingUrlRevs].slice(0, 1000))
-    );
+    localStorage.setItem(LOCAL_URL_REVIEWS_KEY, JSON.stringify(record.analyzedReviews.slice(0, 500)));
   } catch {
     // ignore
   }
 
-  // 3. Sync to Firebase Firestore (extraction_history & extraction_reviews collections) when available
+  // 3. Sync to Firebase Firestore (extraction_history & extraction_reviews collections) when authenticated
   if (db && auth.currentUser) {
+    const docId = sanitizeDocId(record.extractionId);
+    const historyPath = `${EXTRACTION_HISTORY_COLLECTION}/${docId}`;
+    const reviewsPath = `${EXTRACTION_REVIEWS_COLLECTION}/${docId}`;
     try {
-      const { reviews, analyzedReviews, extractionResult: _omitRes, ...metaOnly } = record;
-      await setDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, record.extractionId), {
-        ...metaOnly,
-        productImage: record.productImage || null,
-        resolvedReviewUrl: record.resolvedReviewUrl || null,
-      });
-      await setDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, record.extractionId), {
-        extractionId: record.extractionId,
-        userId: effectiveUserId,
-        productUrl: record.productUrl,
-        reviews: reviews.slice(0, 150),
-        analyzedReviews: analyzedReviews.slice(0, 150),
-      });
-    } catch {
-      // Non-fatal if Firestore rules or offline mode restrict direct client writes
+      const historyPayload: Record<string, unknown> = {
+        extractionId: docId,
+        userId: auth.currentUser.uid,
+        productId: String(record.productId || 'product').slice(0, 128),
+        productUrl: String(record.productUrl || 'https://example.com').slice(0, 2048),
+        resolvedReviewUrl: record.resolvedReviewUrl ? String(record.resolvedReviewUrl).slice(0, 2048) : null,
+        productName: String(record.productName || 'Extracted Product').slice(0, 512),
+        productImage: record.productImage ? String(record.productImage).slice(0, 2048) : null,
+        platform: String(record.platform || 'E-Commerce').slice(0, 128),
+        domain: String(record.domain || 'web').slice(0, 128),
+        productCategory: String(record.productCategory || 'Electronics').slice(0, 128),
+        adapterName: String(record.adapterName || 'PlatformAdapter').slice(0, 128),
+        extractionMethod: String(record.extractionMethod || 'Platform Adapter').slice(0, 256),
+        extractionStatus: record.extractionStatus,
+        extractedAt: String(record.extractedAt || new Date().toISOString()).slice(0, 64),
+        reviewCount: Number(record.reviewCount || 0),
+        rawReviewCount: Number(record.rawReviewCount || record.reviewCount || 0),
+        averageRating: record.averageRating !== undefined ? record.averageRating : null,
+        ratedReviewsCount: Number(record.ratedReviewsCount || 0),
+        sentimentCounts: record.sentimentCounts,
+        aspectScores: Array.isArray(record.aspectScores) ? record.aspectScores.slice(0, 50) : [],
+        insights: record.insights || null,
+      };
+
+      await setDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, docId), historyPayload);
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, historyPath);
+      }
+    }
+
+    try {
+      const reviewsPayload = {
+        extractionId: docId,
+        userId: auth.currentUser.uid,
+        productUrl: String(record.productUrl || 'https://example.com').slice(0, 2048),
+        reviews: (record.reviews || []).slice(0, 150),
+        analyzedReviews: (record.analyzedReviews || []).slice(0, 150),
+      };
+      await setDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, docId), reviewsPayload);
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, reviewsPath);
+      }
     }
   }
 
@@ -607,7 +863,7 @@ export async function saveProductExtractionToHistory(
 }
 
 export async function fetchExtractionHistory(userId?: string): Promise<ProductExtractionHistoryRecord[]> {
-  const effectiveUserId = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
+  const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
   const mergedMap = new Map<string, ProductExtractionHistoryRecord>();
 
   // 1. Load from Server-Side Relational Database (/api/history)
@@ -626,10 +882,10 @@ export async function fetchExtractionHistory(userId?: string): Promise<ProductEx
       }
     }
   } catch {
-    // Fallback to local records if server is unreachable
+    // Fallback to local/Firestore records if server is unreachable
   }
 
-  // 2. Merge with Local Storage records (and backfill server if any local records aren't on server yet)
+  // 2. Merge with Local Storage records
   const localRecords = readLocalHistoryRecords(effectiveUserId);
   for (const localRec of localRecords) {
     if (localRec && localRec.extractionId && !mergedMap.has(localRec.extractionId)) {
@@ -639,24 +895,80 @@ export async function fetchExtractionHistory(userId?: string): Promise<ProductEx
 
   // 3. Merge with Firestore if authenticated
   if (db && auth.currentUser) {
+    const historyPath = EXTRACTION_HISTORY_COLLECTION;
     try {
       const q = query(
         collection(db, EXTRACTION_HISTORY_COLLECTION),
-        where('userId', '==', effectiveUserId)
+        where('userId', '==', auth.currentUser.uid)
       );
       const snap = await getDocs(q);
+
+      const relReviewsMap = new Map<
+        string,
+        { reviews: any[]; analyzedReviews: ReviewRecord[] }
+      >();
+      try {
+        const revQ = query(
+          collection(db, EXTRACTION_REVIEWS_COLLECTION),
+          where('userId', '==', auth.currentUser.uid)
+        );
+        const revSnap = await getDocs(revQ);
+        revSnap.forEach((rDoc) => {
+          const rData = rDoc.data();
+          if (rData && rData.extractionId) {
+            relReviewsMap.set(rData.extractionId, {
+              reviews: Array.isArray(rData.reviews) ? rData.reviews : [],
+              analyzedReviews: Array.isArray(rData.analyzedReviews) ? rData.analyzedReviews : [],
+            });
+          }
+        });
+      } catch (revErr) {
+        if (isPermissionDeniedError(revErr)) {
+          handleFirestoreError(revErr, OperationType.LIST, EXTRACTION_REVIEWS_COLLECTION);
+        }
+      }
+
       snap.forEach((docSnap) => {
         const data = docSnap.data() as ProductExtractionHistoryRecord;
         if (data && data.extractionId && !mergedMap.has(data.extractionId)) {
+          const rel = relReviewsMap.get(data.extractionId);
+          const reviews = rel?.reviews || data.reviews || [];
+          const analyzedReviews = rel?.analyzedReviews || data.analyzedReviews || [];
           mergedMap.set(data.extractionId, {
             ...data,
-            reviews: data.reviews || [],
-            analyzedReviews: data.analyzedReviews || [],
+            reviews,
+            analyzedReviews,
+            extractionResult: data.extractionResult || {
+              success: true,
+              extractionId: data.extractionId,
+              url: data.productUrl,
+              sourceUrl: data.productUrl,
+              resolvedReviewUrl: data.resolvedReviewUrl,
+              domain: data.domain,
+              productBrand: data.platform,
+              productTitle: data.productName,
+              productImage: data.productImage,
+              productId: data.productId,
+              productCategory: data.productCategory,
+              adapterName: data.adapterName,
+              totalReviews: data.reviewCount,
+              reviewsCount: data.reviewCount,
+              rawCountBeforeClean: data.rawReviewCount || data.reviewCount,
+              dedupedCount: data.reviewCount,
+              reviews,
+              analyzedReviews,
+              aspectScores: data.aspectScores || [],
+              insights: data.insights,
+              extractionMethod: data.extractionMethod,
+              extractorUsed: data.extractionMethod,
+            },
           });
         }
       });
-    } catch {
-      // Ignore Firestore read error
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.LIST, historyPath);
+      }
     }
   }
 
@@ -672,7 +984,7 @@ export async function fetchExtractionById(
   extractionId: string,
   userId?: string
 ): Promise<ProductExtractionHistoryRecord | null> {
-  const effectiveUserId = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
+  const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
   try {
     const res = await fetch(`/api/history/${encodeURIComponent(extractionId)}`, {
       headers: { 'x-user-id': effectiveUserId },
@@ -695,7 +1007,7 @@ export async function deleteExtractionHistoryRecord(
   extractionId: string,
   userId?: string
 ): Promise<boolean> {
-  const effectiveUserId = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
+  const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
 
   // 1. Delete from Server Database
   try {
@@ -728,11 +1040,14 @@ export async function deleteExtractionHistoryRecord(
 
   // 3. Delete from Firestore if authenticated
   if (db && auth.currentUser) {
+    const docId = sanitizeDocId(extractionId);
     try {
-      await deleteDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, extractionId));
-      await deleteDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, extractionId));
-    } catch {
-      // ignore
+      await deleteDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, docId));
+      await deleteDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, docId));
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, `${EXTRACTION_HISTORY_COLLECTION}/${docId}`);
+      }
     }
   }
 
@@ -740,7 +1055,7 @@ export async function deleteExtractionHistoryRecord(
 }
 
 export async function clearAllExtractionHistory(userId?: string): Promise<boolean> {
-  const effectiveUserId = userId || auth.currentUser?.uid || getStoredAuthUser()?.uid || 'guest_local';
+  const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
 
   // 1. Clear from Server Database
   try {
@@ -761,10 +1076,37 @@ export async function clearAllExtractionHistory(userId?: string): Promise<boolea
     // ignore
   }
 
+  // 3. Clear from Firestore if authenticated
+  if (db && auth.currentUser) {
+    try {
+      const qHist = query(
+        collection(db, EXTRACTION_HISTORY_COLLECTION),
+        where('userId', '==', auth.currentUser.uid)
+      );
+      const snapHist = await getDocs(qHist);
+      for (const docSnap of snapHist.docs) {
+        await deleteDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, docSnap.id));
+      }
+
+      const qRev = query(
+        collection(db, EXTRACTION_REVIEWS_COLLECTION),
+        where('userId', '==', auth.currentUser.uid)
+      );
+      const snapRev = await getDocs(qRev);
+      for (const docSnap of snapRev.docs) {
+        await deleteDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, docSnap.id));
+      }
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, EXTRACTION_HISTORY_COLLECTION);
+      }
+    }
+  }
+
   return true;
 }
 
-// Auth State observer with session persistence
+// Auth State observer with session persistence and Firestore UserProfile sync
 export function subscribeToAuth(callback: (user: AppUser | null) => void): () => void {
   return onAuthStateChanged(auth, (firebaseUser) => {
     if (firebaseUser) {
@@ -799,6 +1141,7 @@ export function subscribeToAuth(callback: (user: AppUser | null) => void): () =>
         authenticatedAt: new Date().toISOString(),
       };
       setStoredAuthUser(appUser);
+      saveUserProfileToFirestore(appUser).catch(() => {});
       callback(appUser);
     } else {
       // Check stored verified session
@@ -812,4 +1155,3 @@ export function subscribeToAuth(callback: (user: AppUser | null) => void): () =>
     }
   });
 }
-
