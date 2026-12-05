@@ -14,6 +14,7 @@ import { Navbar } from './components/Navbar.tsx';
 import { ReviewHistoryTab } from './components/ReviewHistoryTab.tsx';
 import { SpatialVisualizerTab } from './components/SpatialVisualizerTab.tsx';
 import { TemporalDashboardTab } from './components/TemporalDashboardTab.tsx';
+import { VaultFlowWorkspace } from './components/VaultFlowWorkspace.tsx';
 import {
   AppUser,
   clearAllExtractionHistory,
@@ -32,7 +33,7 @@ import {
 import { ProductExtractionHistoryRecord, ReviewRecord } from './types/nlp.ts';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<string>('live');
+  const [activeTab, setActiveTab] = useState<string>('home');
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
 
   // Separate state for complete permanent extraction history vs currently selected product
@@ -346,7 +347,7 @@ export default function App() {
         )}
 
         {activeTab === 'history' && (
-          <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-10">
             <ReviewHistoryTab
               history={extractionHistory}
               selectedExtractionId={selectedExtraction?.extractionId}
@@ -355,6 +356,7 @@ export default function App() {
               onClearAllHistory={handleClearAllHistoricalExtractions}
               onNavigateToExtractor={() => setActiveTab('live')}
             />
+            {currentUser && <VaultFlowWorkspace currentUser={currentUser} />}
           </div>
         )}
 

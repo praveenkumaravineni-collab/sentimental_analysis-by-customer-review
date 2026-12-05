@@ -1,5 +1,6 @@
 import { AlertCircle, CheckCircle2, Lock, Mail, Phone, ShieldCheck, UserCheck, X } from 'lucide-react';
 import React, { useState } from 'react';
+import { sendEmailVerification } from 'firebase/auth';
 import {
   AppUser,
   createGuestUser,
@@ -26,6 +27,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isRegistering, setIsRegistering] = useState(false);
+  const [verificationEmailSentTo, setVerificationEmailSentTo] = useState<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('+1 (555) 234-5678');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
@@ -83,44 +85,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email || !password) {
-      setErrorMsg('Please enter both email and password');
+      setErrorMsg(isRegistering ? 'Please enter both email and password' : 'Email or password is incorrect');
       return;
     }
     setLoading(true);
     setErrorMsg(null);
     try {
-      let user;
+      const cleanEmail = email.trim();
       if (isRegistering) {
-        user = await registerWithEmail(email, password);
+        const user = await registerWithEmail(cleanEmail, password);
+        try {
+          await sendEmailVerification(user);
+        } catch {
+          // ignore
+        }
+        await logOut();
+        setVerificationEmailSentTo(user.email || cleanEmail);
+        setPassword('');
+        return;
       } else {
-        user = await signInWithEmail(email, password);
+        const user = await signInWithEmail(cleanEmail, password);
+        try {
+          await user.reload();
+        } catch {
+          // ignore
+        }
+        if (!user.emailVerified) {
+          try {
+            await sendEmailVerification(user);
+          } catch {
+            // ignore
+          }
+          await logOut();
+          setVerificationEmailSentTo(user.email || cleanEmail);
+          setPassword('');
+          return;
+        }
+        const appUser: AppUser = {
+          uid: user.uid,
+          displayName: user.displayName || cleanEmail.split('@')[0],
+          email: user.email || cleanEmail,
+          isGuest: false,
+          provider: 'email',
+          emailVerified: true,
+        };
+        onUserChanged(appUser);
+        setSuccessMsg(`Signed in as ${appUser.displayName}`);
+        setTimeout(() => {
+          onClose();
+          setSuccessMsg(null);
+        }, 400);
       }
-      const appUser: AppUser = {
-        uid: user.uid,
-        displayName: user.displayName || email.split('@')[0],
-        email: user.email || email,
-        isGuest: false,
-        provider: 'email',
-      };
-      onUserChanged(appUser);
-      setSuccessMsg(`Signed in as ${appUser.displayName}`);
-      setTimeout(() => {
-        onClose();
-        setSuccessMsg(null);
-      }, 600);
     } catch (err: any) {
-      if (err?.code === 'auth/email-already-in-use') {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '');
+      if (code === 'auth/email-already-in-use' || msg.includes('EMAIL_EXISTS')) {
         setErrorMsg('User already exists. Please sign in');
-      } else if (
-        err?.code === 'auth/invalid-credential' ||
-        err?.code === 'auth/wrong-password' ||
-        err?.code === 'auth/user-not-found' ||
-        err?.code === 'auth/invalid-login-credentials' ||
-        err?.code === 'auth/invalid-email'
-      ) {
+      } else if (!isRegistering) {
         setErrorMsg('Email or password is incorrect');
+      } else if (code === 'auth/weak-password' || msg.includes('WEAK_PASSWORD')) {
+        setErrorMsg('Password should be at least 6 characters');
       } else {
-        setErrorMsg(err.message || 'Authentication failed. Please check your credentials.');
+        setErrorMsg('Unable to create account. Please verify your email and password.');
       }
     } finally {
       setLoading(false);
@@ -375,64 +401,86 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             {/* Email Mode */}
             {authMode === 'email' && (
-              <form onSubmit={handleEmailAuth} className="mt-4 space-y-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                    Email Address
-                  </label>
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="analyst@sentix.studio"
-                      required
-                      className="w-full rounded-lg border border-slate-800 bg-slate-950 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
-                    />
+              verificationEmailSentTo ? (
+                <div className="mt-4 space-y-4">
+                  <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-4 text-center space-y-2">
+                    <p className="text-xs text-indigo-200 leading-relaxed">
+                      We have sent you a verification email to{' '}
+                      <span className="font-semibold text-white">{verificationEmailSentTo}</span>. Please verify it and log in.
+                    </p>
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      required
-                      minLength={6}
-                      className="w-full rounded-lg border border-slate-800 bg-slate-950 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between text-xs text-slate-400">
                   <button
                     type="button"
-                    onClick={() => setIsRegistering(!isRegistering)}
-                    className="text-emerald-400 hover:underline"
+                    onClick={() => {
+                      setVerificationEmailSentTo(null);
+                      setIsRegistering(false);
+                      setErrorMsg(null);
+                    }}
+                    className="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition-colors"
                   >
-                    {isRegistering ? 'Have an account? Sign in' : 'New user? Create account'}
+                    Login
                   </button>
                 </div>
+              ) : (
+                <form onSubmit={handleEmailAuth} className="mt-4 space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Email Address
+                    </label>
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="analyst@sentix.studio"
+                        required
+                        className="w-full rounded-lg border border-slate-800 bg-slate-950 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition-colors disabled:opacity-50"
-                >
-                  {loading
-                    ? 'Processing...'
-                    : isRegistering
-                    ? 'Create Account'
-                    : 'Sign In with Email'}
-                </button>
-              </form>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                      <input
+                        type="password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        required
+                        minLength={6}
+                        className="w-full rounded-lg border border-slate-800 bg-slate-950 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs text-slate-400">
+                    <button
+                      type="button"
+                      onClick={() => setIsRegistering(!isRegistering)}
+                      className="text-emerald-400 hover:underline"
+                    >
+                      {isRegistering ? 'Have an account? Sign in' : 'New user? Create account'}
+                    </button>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition-colors disabled:opacity-50"
+                  >
+                    {loading
+                      ? 'Processing...'
+                      : isRegistering
+                      ? 'Create Account'
+                      : 'Sign In with Email'}
+                  </button>
+                </form>
+              )
             )}
 
             {/* Phone OTP Mode */}

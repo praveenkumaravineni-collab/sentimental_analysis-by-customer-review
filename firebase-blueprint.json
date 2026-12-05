@@ -1,5 +1,65 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user document under users/{uid}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "plan": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "phoneNumber": { "type": "string", "maxLength": 32 },
+        "provider": { "type": "string", "enum": ["email", "phone", "google", "guest"] },
+        "lastLoginAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["displayName", "email", "plan", "createdAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "User folder stored under users/{uid}/folders/{folderId}",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["name", "createdAt"]
+    },
+    "FileItem": {
+      "title": "FileItem",
+      "description": "User file metadata stored under users/{uid}/files/{fileId}",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "size": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["name", "size", "createdAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "User note stored under users/{uid}/notes/{noteId}",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["title", "createdAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Team member stored under users/{uid}/teamMembers/{memberId}",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["name", "createdAt"]
+    },
     "Review": {
       "title": "Review",
       "description": "A customer review analyzed with sentiment classification and linguistic nuances",
@@ -69,20 +129,6 @@
       },
       "required": ["userId", "text", "rating", "category", "sentiment", "createdAt"]
     },
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated user profile for Sentix NLP Studio",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128 },
-        "email": { "type": "string", "maxLength": 256 },
-        "displayName": { "type": "string", "maxLength": 128 },
-        "phoneNumber": { "type": "string", "maxLength": 32 },
-        "provider": { "type": "string", "enum": ["email", "phone", "google", "guest"] },
-        "lastLoginAt": { "type": "string" }
-      },
-      "required": ["uid", "provider"]
-    },
     "ExtractionHistory": {
       "title": "ExtractionHistory",
       "description": "Permanent product URL extraction history record with sentiment and aspect summaries",
@@ -121,6 +167,26 @@
     }
   },
   "firestore": {
+    "/users/{uid}": {
+      "schema": "UserProfile",
+      "description": "Authenticated user profile document containing displayName, email, plan, and createdAt"
+    },
+    "/users/{uid}/folders/{folderId}": {
+      "schema": "Folder",
+      "description": "User folders subcollection under users/{uid}"
+    },
+    "/users/{uid}/files/{fileId}": {
+      "schema": "FileItem",
+      "description": "User file metadata subcollection under users/{uid}"
+    },
+    "/users/{uid}/notes/{noteId}": {
+      "schema": "Note",
+      "description": "User notes subcollection under users/{uid}"
+    },
+    "/users/{uid}/teamMembers/{memberId}": {
+      "schema": "TeamMember",
+      "description": "User team members subcollection under users/{uid}"
+    },
     "/reviews/{reviewId}": {
       "schema": "Review",
       "description": "Collection of manual and batch input customer reviews analyzed by Sentix Studio"
@@ -136,10 +202,6 @@
     "/extraction_reviews/{extractionId}": {
       "schema": "ExtractionReviews",
       "description": "Relational collection storing extracted and analyzed reviews for each extractionId"
-    },
-    "/users/{userId}": {
-      "schema": "UserProfile",
-      "description": "Collection of authenticated user profiles"
     }
   }
 }

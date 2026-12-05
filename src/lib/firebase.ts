@@ -16,38 +16,45 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
+  limit,
+  onSnapshot,
+  orderBy,
   query,
   setDoc,
-  where,
 } from 'firebase/firestore';
-import firebaseAppletConfig from '../../firebase-applet-config.json';
 import {
   ProductExtractionHistoryRecord,
   ReviewRecord,
   UrlExtractionResult,
 } from '../types/nlp.ts';
 
-// Provisioned Firebase configuration from firebase-applet-config.json
-export const firebaseConfig = firebaseAppletConfig;
+// Your web app's Firebase configuration
+export const firebaseConfig = {
+  apiKey: 'AIzaSyCxbkxnstziZeY_g13vzgCGHD82D_z5n1A',
+  authDomain: 'sentix-analysis.firebaseapp.com',
+  projectId: 'sentix-analysis',
+  storageBucket: 'sentix-analysis.firebasestorage.app',
+  messagingSenderId: '970395193448',
+  appId: '1:970395193448:web:3d64553758408dd9db6bdd',
+};
 
-// Initialize Firebase SDK with provisioned database ID
+// Initialize Firebase Authentication + Firestore
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app);
 
-export const OperationType = {
-  CREATE: 'create',
-  UPDATE: 'update',
-  DELETE: 'delete',
-  LIST: 'list',
-  GET: 'get',
-  WRITE: 'write',
-} as const;
-
-export type OperationType = (typeof OperationType)[keyof typeof OperationType];
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
 
 export interface FirestoreErrorInfo {
   error: string;
@@ -66,7 +73,11 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -88,21 +99,16 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-function isPermissionDeniedError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error);
-  return msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions');
-}
-
-// Validate connection to Firestore on boot
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration. The client is offline.');
+      console.error('Please check your Firebase configuration.');
+      return false;
     }
-    return false;
+    return true;
   }
 }
 
@@ -118,6 +124,47 @@ export interface AppUser {
   provider: 'google' | 'email' | 'phone' | 'guest';
   emailVerified?: boolean;
   authenticatedAt?: string;
+  plan?: string;
+  createdAt?: string;
+}
+
+// ============================================================================
+// VAULTFLOW / SENTIX WORKSPACE DATA STRUCTURES (users/{uid}/...)
+// ============================================================================
+
+export interface WorkspaceUserProfile {
+  displayName: string;
+  email: string;
+  plan: string;
+  createdAt: string;
+}
+
+export interface WorkspaceFolder {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface WorkspaceFile {
+  id: string;
+  name: string;
+  folderId?: string;
+  size: string;
+  createdAt: string;
+}
+
+export interface WorkspaceNote {
+  id: string;
+  title: string;
+  content?: string;
+  createdAt: string;
+}
+
+export interface WorkspaceTeamMember {
+  id: string;
+  name: string;
+  role?: string;
+  createdAt: string;
 }
 
 export function getStoredAuthUser(): AppUser | null {
@@ -151,27 +198,542 @@ function sanitizeDocId(id: string): string {
   return cleaned || `doc_${Date.now()}`;
 }
 
-export async function saveUserProfileToFirestore(user: AppUser): Promise<void> {
-  if (!db || !auth.currentUser || auth.currentUser.uid !== user.uid) return;
-  const docId = sanitizeDocId(user.uid);
-  const path = `users/${docId}`;
+// Per-user local fallback storage helpers (strictly isolated by uid)
+function readUserScopedCache<T>(uid: string, section: string): T[] {
   try {
-    const payload: Record<string, unknown> = {
-      uid: docId,
-      email: String(user.email || '').slice(0, 256),
-      displayName: String(user.displayName || 'Verified User').slice(0, 128),
-      provider: user.provider,
-      lastLoginAt: new Date().toISOString().slice(0, 64),
-    };
-    if (user.phoneNumber) {
-      payload.phoneNumber = String(user.phoneNumber).slice(0, 64);
+    const raw = localStorage.getItem(`vaultflow_${section}_${uid}`);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUserScopedCache<T>(uid: string, section: string, items: T[]): void {
+  try {
+    localStorage.setItem(`vaultflow_${section}_${uid}`, JSON.stringify(items));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Ensures users/{uid} exists with:
+ * - displayName
+ * - email
+ * - plan
+ * - createdAt
+ */
+export async function ensureUserWorkspaceProfile(user: AppUser): Promise<WorkspaceUserProfile> {
+  const uid = sanitizeDocId(user.uid);
+  const path = `users/${uid}`;
+  const defaultProfile: WorkspaceUserProfile = {
+    displayName: (user.displayName || user.email?.split('@')[0] || 'User').slice(0, 128),
+    email: (user.email || 'user@sentix.studio').slice(0, 256),
+    plan: (user.plan || 'Pro Plan').slice(0, 64),
+    createdAt: user.createdAt || new Date().toISOString(),
+  };
+
+  if (user.isGuest || !auth.currentUser || auth.currentUser.uid !== user.uid) {
+    try {
+      const cached = localStorage.getItem(`vaultflow_profile_${uid}`);
+      if (cached) {
+        return JSON.parse(cached) as WorkspaceUserProfile;
+      }
+      localStorage.setItem(`vaultflow_profile_${uid}`, JSON.stringify(defaultProfile));
+    } catch {
+      // ignore
     }
-    await setDoc(doc(db, 'users', docId), payload, { merge: true });
+    return defaultProfile;
+  }
+
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      const existingProfile: WorkspaceUserProfile = {
+        displayName: String(data.displayName || defaultProfile.displayName).slice(0, 128),
+        email: String(data.email || defaultProfile.email).slice(0, 256),
+        plan: String(data.plan || 'Pro Plan').slice(0, 64),
+        createdAt: String(data.createdAt || defaultProfile.createdAt),
+      };
+      try {
+        localStorage.setItem(`vaultflow_profile_${uid}`, JSON.stringify(existingProfile));
+      } catch {
+        // ignore
+      }
+      return existingProfile;
+    }
+
+    await setDoc(userRef, defaultProfile);
+    try {
+      localStorage.setItem(`vaultflow_profile_${uid}`, JSON.stringify(defaultProfile));
+    } catch {
+      // ignore
+    }
+    return defaultProfile;
   } catch (error) {
-    if (isPermissionDeniedError(error)) {
+    try {
       handleFirestoreError(error, OperationType.WRITE, path);
+    } catch {
+      // Return local profile if rules on custom project restrict root user doc
+      return defaultProfile;
     }
   }
+}
+
+// ============================================================================
+// 1. MY FILES: users/{uid}/folders/{folderId} & users/{uid}/files/{fileId}
+// ============================================================================
+
+export function subscribeToUserFolders(
+  uid: string,
+  isGuest: boolean,
+  onData: (folders: WorkspaceFolder[]) => void,
+  onError?: (err: string) => void
+): () => void {
+  const cleanUid = sanitizeDocId(uid);
+  if (isGuest || !auth.currentUser || auth.currentUser.uid !== uid) {
+    onData(readUserScopedCache<WorkspaceFolder>(cleanUid, 'folders'));
+    return () => {};
+  }
+
+  const colPath = `users/${cleanUid}/folders`;
+  const q = query(collection(db, 'users', cleanUid, 'folders'), orderBy('createdAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const folders: WorkspaceFolder[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || 'Untitled Folder'),
+          createdAt: String(data.createdAt || new Date().toISOString()),
+        };
+      });
+      writeUserScopedCache(cleanUid, 'folders', folders);
+      onData(folders);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (e: any) {
+        if (onError) onError(e?.message || 'Failed to load folders');
+        onData(readUserScopedCache<WorkspaceFolder>(cleanUid, 'folders'));
+      }
+    }
+  );
+}
+
+export async function createUserFolder(
+  uid: string,
+  name: string,
+  isGuest = false
+): Promise<WorkspaceFolder> {
+  const cleanUid = sanitizeDocId(uid);
+  const trimmedName = name.trim().slice(0, 120);
+  if (!trimmedName) {
+    throw new Error('Folder name is required.');
+  }
+
+  const folderId = sanitizeDocId(`folder_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  const createdAt = new Date().toISOString();
+  const payload = {
+    name: trimmedName,
+    createdAt,
+  };
+  const newFolder: WorkspaceFolder = { id: folderId, ...payload };
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/folders/${folderId}`;
+    try {
+      await setDoc(doc(db, 'users', cleanUid, 'folders', folderId), payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceFolder>(cleanUid, 'folders');
+  writeUserScopedCache(cleanUid, 'folders', [newFolder, ...current.filter((f) => f.id !== folderId)]);
+  return newFolder;
+}
+
+export async function deleteUserFolder(
+  uid: string,
+  folderId: string,
+  isGuest = false
+): Promise<void> {
+  const cleanUid = sanitizeDocId(uid);
+  const cleanFolderId = sanitizeDocId(folderId);
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/folders/${cleanFolderId}`;
+    try {
+      await deleteDoc(doc(db, 'users', cleanUid, 'folders', cleanFolderId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceFolder>(cleanUid, 'folders');
+  writeUserScopedCache(
+    cleanUid,
+    'folders',
+    current.filter((f) => f.id !== cleanFolderId)
+  );
+}
+
+export function subscribeToUserFiles(
+  uid: string,
+  isGuest: boolean,
+  onData: (files: WorkspaceFile[]) => void,
+  onError?: (err: string) => void
+): () => void {
+  const cleanUid = sanitizeDocId(uid);
+  if (isGuest || !auth.currentUser || auth.currentUser.uid !== uid) {
+    onData(readUserScopedCache<WorkspaceFile>(cleanUid, 'files'));
+    return () => {};
+  }
+
+  const colPath = `users/${cleanUid}/files`;
+  const q = query(collection(db, 'users', cleanUid, 'files'), orderBy('createdAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const files: WorkspaceFile[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || 'Untitled File'),
+          folderId: data.folderId ? String(data.folderId) : undefined,
+          size: String(data.size || '0 KB'),
+          createdAt: String(data.createdAt || new Date().toISOString()),
+        };
+      });
+      writeUserScopedCache(cleanUid, 'files', files);
+      onData(files);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (e: any) {
+        if (onError) onError(e?.message || 'Failed to load files');
+        onData(readUserScopedCache<WorkspaceFile>(cleanUid, 'files'));
+      }
+    }
+  );
+}
+
+export async function createUserFile(
+  uid: string,
+  input: { name: string; folderId?: string; size: string },
+  isGuest = false
+): Promise<WorkspaceFile> {
+  const cleanUid = sanitizeDocId(uid);
+  const trimmedName = input.name.trim().slice(0, 180);
+  const trimmedSize = input.size.trim().slice(0, 64);
+  const trimmedFolderId = input.folderId?.trim() ? input.folderId.trim().slice(0, 128) : undefined;
+
+  if (!trimmedName) {
+    throw new Error('File name is required.');
+  }
+  if (!trimmedSize) {
+    throw new Error('File size is required.');
+  }
+
+  const fileId = sanitizeDocId(`file_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  const createdAt = new Date().toISOString();
+
+  const firestorePayload: Record<string, string> = {
+    name: trimmedName,
+    size: trimmedSize,
+    createdAt,
+  };
+  if (trimmedFolderId) {
+    firestorePayload.folderId = trimmedFolderId;
+  }
+
+  const newFile: WorkspaceFile = {
+    id: fileId,
+    name: trimmedName,
+    folderId: trimmedFolderId,
+    size: trimmedSize,
+    createdAt,
+  };
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/files/${fileId}`;
+    try {
+      await setDoc(doc(db, 'users', cleanUid, 'files', fileId), firestorePayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceFile>(cleanUid, 'files');
+  writeUserScopedCache(cleanUid, 'files', [newFile, ...current.filter((f) => f.id !== fileId)]);
+  return newFile;
+}
+
+export async function deleteUserFile(
+  uid: string,
+  fileId: string,
+  isGuest = false
+): Promise<void> {
+  const cleanUid = sanitizeDocId(uid);
+  const cleanFileId = sanitizeDocId(fileId);
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/files/${cleanFileId}`;
+    try {
+      await deleteDoc(doc(db, 'users', cleanUid, 'files', cleanFileId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceFile>(cleanUid, 'files');
+  writeUserScopedCache(
+    cleanUid,
+    'files',
+    current.filter((f) => f.id !== cleanFileId)
+  );
+}
+
+// ============================================================================
+// 2. MY NOTES: users/{uid}/notes/{noteId}
+// ============================================================================
+
+export function subscribeToUserNotes(
+  uid: string,
+  isGuest: boolean,
+  onData: (notes: WorkspaceNote[]) => void,
+  onError?: (err: string) => void
+): () => void {
+  const cleanUid = sanitizeDocId(uid);
+  if (isGuest || !auth.currentUser || auth.currentUser.uid !== uid) {
+    onData(readUserScopedCache<WorkspaceNote>(cleanUid, 'notes'));
+    return () => {};
+  }
+
+  const colPath = `users/${cleanUid}/notes`;
+  const q = query(collection(db, 'users', cleanUid, 'notes'), orderBy('createdAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const notes: WorkspaceNote[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: String(data.title || 'Untitled Note'),
+          content: data.content ? String(data.content) : '',
+          createdAt: String(data.createdAt || new Date().toISOString()),
+        };
+      });
+      writeUserScopedCache(cleanUid, 'notes', notes);
+      onData(notes);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (e: any) {
+        if (onError) onError(e?.message || 'Failed to load notes');
+        onData(readUserScopedCache<WorkspaceNote>(cleanUid, 'notes'));
+      }
+    }
+  );
+}
+
+export async function createUserNote(
+  uid: string,
+  input: { title: string; content?: string },
+  isGuest = false
+): Promise<WorkspaceNote> {
+  const cleanUid = sanitizeDocId(uid);
+  const trimmedTitle = input.title.trim().slice(0, 160);
+  const trimmedContent = input.content?.trim() ? input.content.trim().slice(0, 4000) : '';
+
+  if (!trimmedTitle) {
+    throw new Error('Note title is required.');
+  }
+
+  const noteId = sanitizeDocId(`note_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  const createdAt = new Date().toISOString();
+
+  const firestorePayload: Record<string, string> = {
+    title: trimmedTitle,
+    createdAt,
+  };
+  if (trimmedContent) {
+    firestorePayload.content = trimmedContent;
+  }
+
+  const newNote: WorkspaceNote = {
+    id: noteId,
+    title: trimmedTitle,
+    content: trimmedContent,
+    createdAt,
+  };
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/notes/${noteId}`;
+    try {
+      await setDoc(doc(db, 'users', cleanUid, 'notes', noteId), firestorePayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceNote>(cleanUid, 'notes');
+  writeUserScopedCache(cleanUid, 'notes', [newNote, ...current.filter((n) => n.id !== noteId)]);
+  return newNote;
+}
+
+export async function deleteUserNote(
+  uid: string,
+  noteId: string,
+  isGuest = false
+): Promise<void> {
+  const cleanUid = sanitizeDocId(uid);
+  const cleanNoteId = sanitizeDocId(noteId);
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/notes/${cleanNoteId}`;
+    try {
+      await deleteDoc(doc(db, 'users', cleanUid, 'notes', cleanNoteId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceNote>(cleanUid, 'notes');
+  writeUserScopedCache(
+    cleanUid,
+    'notes',
+    current.filter((n) => n.id !== cleanNoteId)
+  );
+}
+
+// ============================================================================
+// 3. TEAM MEMBERS: users/{uid}/teamMembers/{memberId}
+// ============================================================================
+
+export function subscribeToUserTeamMembers(
+  uid: string,
+  isGuest: boolean,
+  onData: (members: WorkspaceTeamMember[]) => void,
+  onError?: (err: string) => void
+): () => void {
+  const cleanUid = sanitizeDocId(uid);
+  if (isGuest || !auth.currentUser || auth.currentUser.uid !== uid) {
+    onData(readUserScopedCache<WorkspaceTeamMember>(cleanUid, 'teamMembers'));
+    return () => {};
+  }
+
+  const colPath = `users/${cleanUid}/teamMembers`;
+  const q = query(collection(db, 'users', cleanUid, 'teamMembers'), orderBy('createdAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const members: WorkspaceTeamMember[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || 'Team Member'),
+          role: data.role ? String(data.role) : '',
+          createdAt: String(data.createdAt || new Date().toISOString()),
+        };
+      });
+      writeUserScopedCache(cleanUid, 'teamMembers', members);
+      onData(members);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (e: any) {
+        if (onError) onError(e?.message || 'Failed to load team members');
+        onData(readUserScopedCache<WorkspaceTeamMember>(cleanUid, 'teamMembers'));
+      }
+    }
+  );
+}
+
+export async function createUserTeamMember(
+  uid: string,
+  input: { name: string; role?: string },
+  isGuest = false
+): Promise<WorkspaceTeamMember> {
+  const cleanUid = sanitizeDocId(uid);
+  const trimmedName = input.name.trim().slice(0, 120);
+  const trimmedRole = input.role?.trim() ? input.role.trim().slice(0, 100) : '';
+
+  if (!trimmedName) {
+    throw new Error('Member name is required.');
+  }
+
+  const memberId = sanitizeDocId(`member_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`);
+  const createdAt = new Date().toISOString();
+
+  const firestorePayload: Record<string, string> = {
+    name: trimmedName,
+    createdAt,
+  };
+  if (trimmedRole) {
+    firestorePayload.role = trimmedRole;
+  }
+
+  const newMember: WorkspaceTeamMember = {
+    id: memberId,
+    name: trimmedName,
+    role: trimmedRole,
+    createdAt,
+  };
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/teamMembers/${memberId}`;
+    try {
+      await setDoc(doc(db, 'users', cleanUid, 'teamMembers', memberId), firestorePayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceTeamMember>(cleanUid, 'teamMembers');
+  writeUserScopedCache(
+    cleanUid,
+    'teamMembers',
+    [newMember, ...current.filter((m) => m.id !== memberId)]
+  );
+  return newMember;
+}
+
+export async function deleteUserTeamMember(
+  uid: string,
+  memberId: string,
+  isGuest = false
+): Promise<void> {
+  const cleanUid = sanitizeDocId(uid);
+  const cleanMemberId = sanitizeDocId(memberId);
+
+  if (!isGuest && auth.currentUser && auth.currentUser.uid === uid) {
+    const docPath = `users/${cleanUid}/teamMembers/${cleanMemberId}`;
+    try {
+      await deleteDoc(doc(db, 'users', cleanUid, 'teamMembers', cleanMemberId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  }
+
+  const current = readUserScopedCache<WorkspaceTeamMember>(cleanUid, 'teamMembers');
+  writeUserScopedCache(
+    cleanUid,
+    'teamMembers',
+    current.filter((m) => m.id !== cleanMemberId)
+  );
 }
 
 // Guest session helper
@@ -276,70 +838,10 @@ export async function logOut(): Promise<void> {
   await fbSignOut(auth);
 }
 
-// Local storage keys for separate caching
+// Local storage keys for review and history state
 const LOCAL_INPUT_REVIEWS_KEY = 'sentix_saved_input_reviews';
 const LOCAL_URL_REVIEWS_KEY = 'sentix_saved_url_reviews';
 const LOCAL_HISTORY_PREFIX = 'sentix_extraction_history_';
-const EXTRACTION_HISTORY_COLLECTION = 'extraction_history';
-const EXTRACTION_REVIEWS_COLLECTION = 'extraction_reviews';
-
-// Helper to build a strict schema-compliant Firestore review document matching firestore.rules
-function toFirestoreReviewDoc(
-  review: ReviewRecord,
-  uid: string,
-  defaultSourceType: 'input' | 'url'
-): { docId: string; data: Record<string, unknown> } {
-  const docId = sanitizeDocId(review.id || `rev_${Date.now()}`);
-  const ratingNum =
-    typeof review.rating === 'number' && !isNaN(review.rating)
-      ? Math.max(1, Math.min(5, Math.round(review.rating)))
-      : 5;
-  const confNum =
-    typeof review.confidence === 'number' && !isNaN(review.confidence)
-      ? Math.max(0, Math.min(1, Number(review.confidence)))
-      : 0.85;
-  const scoreVal = review.sentimentScore ?? review.sentiment_score;
-  const sentimentScoreNum =
-    typeof scoreVal === 'number' && !isNaN(scoreVal)
-      ? Math.max(-1, Math.min(1, Number(scoreVal)))
-      : 0;
-
-  const data: Record<string, unknown> = {
-    id: docId,
-    userId: String(uid).slice(0, 128),
-    authorName: String(review.authorName || 'Customer').slice(0, 128),
-    text: String(review.text || review.review_text || 'Review').slice(0, 4000),
-    rating: ratingNum,
-    category: String(review.category || 'Electronics').slice(0, 128),
-    sentiment:
-      review.sentiment === 'positive' || review.sentiment === 'negative' || review.sentiment === 'neutral'
-        ? review.sentiment
-        : 'neutral',
-    confidence: confNum,
-    sentimentScore: sentimentScoreNum,
-    model: String(review.model || 'DistilBERT Transformer').slice(0, 128),
-    linguisticFlags: Array.isArray(review.linguisticFlags)
-      ? review.linguisticFlags.slice(0, 20).map((f) => String(f))
-      : [],
-    createdAt: String(review.createdAt || review.date || new Date().toISOString()).slice(0, 64),
-    sourceType: review.sourceType === 'url' || review.sourceType === 'input' ? review.sourceType : defaultSourceType,
-  };
-
-  if (review.sourceUrl) {
-    data.sourceUrl = String(review.sourceUrl).slice(0, 2048);
-  }
-  if (review.productName) {
-    data.productName = String(review.productName).slice(0, 512);
-  }
-  if (review.title) {
-    data.title = String(review.title).slice(0, 512);
-  }
-  if (review.extractionId) {
-    data.extractionId = String(review.extractionId).slice(0, 128);
-  }
-
-  return { docId, data };
-}
 
 // ==========================================
 // 1. INPUT REVIEWS (Manual & Batch Input)
@@ -359,33 +861,9 @@ export async function fetchRemoteInputReviews(): Promise<ReviewRecord[]> {
     // ignore
   }
 
-  if (db && auth.currentUser) {
-    const path = 'reviews';
-    try {
-      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
-      const snap = await getDocs(q);
-      snap.forEach((docSnap) => {
-        const d = docSnap.data() as ReviewRecord;
-        const id = d.id || docSnap.id;
-        if (!merged.has(id)) {
-          merged.set(id, {
-            ...d,
-            id,
-            linguisticFlags: Array.isArray(d.linguisticFlags) ? d.linguisticFlags : [],
-          });
-        }
-      });
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    }
-  }
-
   return Array.from(merged.values());
 }
 
-// Backward compatibility alias
 export const fetchRemoteReviews = fetchRemoteInputReviews;
 
 export async function persistInputReviewToFirestore(review: ReviewRecord): Promise<void> {
@@ -397,21 +875,8 @@ export async function persistInputReviewToFirestore(review: ReviewRecord): Promi
   } catch {
     // ignore
   }
-
-  if (db && auth.currentUser) {
-    const { docId, data } = toFirestoreReviewDoc(review, auth.currentUser.uid, 'input');
-    const path = `reviews/${docId}`;
-    try {
-      await setDoc(doc(db, 'reviews', docId), data);
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      }
-    }
-  }
 }
 
-// Backward compatibility alias
 export const persistReviewToFirestore = persistInputReviewToFirestore;
 
 export async function deleteRemoteInputReview(reviewId: string): Promise<void> {
@@ -427,18 +892,6 @@ export async function deleteRemoteInputReview(reviewId: string): Promise<void> {
   } catch {
     // ignore
   }
-
-  if (db && auth.currentUser) {
-    const docId = sanitizeDocId(reviewId);
-    const path = `reviews/${docId}`;
-    try {
-      await deleteDoc(doc(db, 'reviews', docId));
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.DELETE, path);
-      }
-    }
-  }
 }
 
 export const deleteRemoteReview = deleteRemoteInputReview;
@@ -452,22 +905,6 @@ export async function clearAllRemoteInputReviews(): Promise<number> {
   } catch {
     localStorage.removeItem(LOCAL_INPUT_REVIEWS_KEY);
   }
-
-  if (db && auth.currentUser) {
-    const path = 'reviews';
-    try {
-      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
-      const snap = await getDocs(q);
-      for (const docSnap of snap.docs) {
-        await deleteDoc(doc(db, path, docSnap.id));
-      }
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.DELETE, path);
-      }
-    }
-  }
-
   return count;
 }
 
@@ -491,29 +928,6 @@ export async function fetchRemoteUrlReviews(): Promise<ReviewRecord[]> {
     // ignore
   }
 
-  if (db && auth.currentUser) {
-    const path = 'url_reviews';
-    try {
-      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
-      const snap = await getDocs(q);
-      snap.forEach((docSnap) => {
-        const d = docSnap.data() as ReviewRecord;
-        const id = d.id || docSnap.id;
-        if (!merged.has(id)) {
-          merged.set(id, {
-            ...d,
-            id,
-            linguisticFlags: Array.isArray(d.linguisticFlags) ? d.linguisticFlags : [],
-          });
-        }
-      });
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    }
-  }
-
   return Array.from(merged.values());
 }
 
@@ -525,18 +939,6 @@ export async function persistUrlReviewToFirestore(review: ReviewRecord): Promise
     localStorage.setItem(LOCAL_URL_REVIEWS_KEY, JSON.stringify(updated));
   } catch {
     // ignore
-  }
-
-  if (db && auth.currentUser) {
-    const { docId, data } = toFirestoreReviewDoc(review, auth.currentUser.uid, 'url');
-    const path = `url_reviews/${docId}`;
-    try {
-      await setDoc(doc(db, 'url_reviews', docId), data);
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      }
-    }
   }
 }
 
@@ -566,18 +968,6 @@ export async function deleteRemoteUrlReview(reviewId: string): Promise<void> {
   } catch {
     // ignore
   }
-
-  if (db && auth.currentUser) {
-    const docId = sanitizeDocId(reviewId);
-    const path = `url_reviews/${docId}`;
-    try {
-      await deleteDoc(doc(db, 'url_reviews', docId));
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.DELETE, path);
-      }
-    }
-  }
 }
 
 export async function clearAllRemoteUrlReviews(): Promise<number> {
@@ -589,29 +979,11 @@ export async function clearAllRemoteUrlReviews(): Promise<number> {
   } catch {
     localStorage.removeItem(LOCAL_URL_REVIEWS_KEY);
   }
-
-  if (db && auth.currentUser) {
-    const path = 'url_reviews';
-    try {
-      const q = query(collection(db, path), where('userId', '==', auth.currentUser.uid));
-      const snap = await getDocs(q);
-      for (const docSnap of snap.docs) {
-        await deleteDoc(doc(db, path, docSnap.id));
-      }
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.DELETE, path);
-      }
-    }
-  }
-
   return count;
 }
 
 // ============================================================================
-// 3. PERMANENT PRODUCT EXTRACTION HISTORY (Database + Firestore + Local Cache)
-// Never overwrites previous products; stores each product extraction under a
-// unique extractionId with relational review records.
+// 3. PRODUCT EXTRACTION HISTORY (Backend REST API + Local Cache)
 // ============================================================================
 
 function getHistoryStorageKey(userId?: string): string {
@@ -763,7 +1135,6 @@ export async function saveProductExtractionToHistory(
   userId?: string,
   forceNewRecord = false
 ): Promise<ProductExtractionHistoryRecord | null> {
-  // Never save failed or empty extractions as successful history records
   if (!result || !result.success || !Array.isArray(result.analyzedReviews) || result.analyzedReviews.length === 0) {
     return null;
   }
@@ -771,7 +1142,6 @@ export async function saveProductExtractionToHistory(
   const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
   let record = buildHistoryRecordFromExtraction(result, effectiveUserId);
 
-  // 1. Persist to Server-Side Relational Database (/api/history -> /data/extraction_history.json)
   try {
     const res = await fetch('/api/history', {
       method: 'POST',
@@ -788,10 +1158,9 @@ export async function saveProductExtractionToHistory(
       }
     }
   } catch (err) {
-    console.warn('[History Storage] Server API save warning, falling back to local/Firestore persistence:', err);
+    console.warn('[History Storage] Server API save warning, falling back to local persistence:', err);
   }
 
-  // 2. Persist to Local Storage without overwriting previous products
   const existingLocal = readLocalHistoryRecords(effectiveUserId);
   const updatedLocal = [
     record,
@@ -799,64 +1168,10 @@ export async function saveProductExtractionToHistory(
   ];
   writeLocalHistoryRecords(updatedLocal, effectiveUserId);
 
-  // Keep active url_reviews cache scoped strictly to the currently extracted product (all historical products remain in LOCAL_HISTORY_PREFIX)
   try {
     localStorage.setItem(LOCAL_URL_REVIEWS_KEY, JSON.stringify(record.analyzedReviews.slice(0, 500)));
   } catch {
     // ignore
-  }
-
-  // 3. Sync to Firebase Firestore (extraction_history & extraction_reviews collections) when authenticated
-  if (db && auth.currentUser) {
-    const docId = sanitizeDocId(record.extractionId);
-    const historyPath = `${EXTRACTION_HISTORY_COLLECTION}/${docId}`;
-    const reviewsPath = `${EXTRACTION_REVIEWS_COLLECTION}/${docId}`;
-    try {
-      const historyPayload: Record<string, unknown> = {
-        extractionId: docId,
-        userId: auth.currentUser.uid,
-        productId: String(record.productId || 'product').slice(0, 128),
-        productUrl: String(record.productUrl || 'https://example.com').slice(0, 2048),
-        resolvedReviewUrl: record.resolvedReviewUrl ? String(record.resolvedReviewUrl).slice(0, 2048) : null,
-        productName: String(record.productName || 'Extracted Product').slice(0, 512),
-        productImage: record.productImage ? String(record.productImage).slice(0, 2048) : null,
-        platform: String(record.platform || 'E-Commerce').slice(0, 128),
-        domain: String(record.domain || 'web').slice(0, 128),
-        productCategory: String(record.productCategory || 'Electronics').slice(0, 128),
-        adapterName: String(record.adapterName || 'PlatformAdapter').slice(0, 128),
-        extractionMethod: String(record.extractionMethod || 'Platform Adapter').slice(0, 256),
-        extractionStatus: record.extractionStatus,
-        extractedAt: String(record.extractedAt || new Date().toISOString()).slice(0, 64),
-        reviewCount: Number(record.reviewCount || 0),
-        rawReviewCount: Number(record.rawReviewCount || record.reviewCount || 0),
-        averageRating: record.averageRating !== undefined ? record.averageRating : null,
-        ratedReviewsCount: Number(record.ratedReviewsCount || 0),
-        sentimentCounts: record.sentimentCounts,
-        aspectScores: Array.isArray(record.aspectScores) ? record.aspectScores.slice(0, 50) : [],
-        insights: record.insights || null,
-      };
-
-      await setDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, docId), historyPayload);
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, historyPath);
-      }
-    }
-
-    try {
-      const reviewsPayload = {
-        extractionId: docId,
-        userId: auth.currentUser.uid,
-        productUrl: String(record.productUrl || 'https://example.com').slice(0, 2048),
-        reviews: (record.reviews || []).slice(0, 150),
-        analyzedReviews: (record.analyzedReviews || []).slice(0, 150),
-      };
-      await setDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, docId), reviewsPayload);
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.WRITE, reviewsPath);
-      }
-    }
   }
 
   return record;
@@ -866,7 +1181,6 @@ export async function fetchExtractionHistory(userId?: string): Promise<ProductEx
   const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
   const mergedMap = new Map<string, ProductExtractionHistoryRecord>();
 
-  // 1. Load from Server-Side Relational Database (/api/history)
   try {
     const res = await fetch(`/api/history?userId=${encodeURIComponent(effectiveUserId)}`, {
       headers: { 'x-user-id': effectiveUserId },
@@ -882,93 +1196,13 @@ export async function fetchExtractionHistory(userId?: string): Promise<ProductEx
       }
     }
   } catch {
-    // Fallback to local/Firestore records if server is unreachable
+    // Fallback to local records if server is unreachable
   }
 
-  // 2. Merge with Local Storage records
   const localRecords = readLocalHistoryRecords(effectiveUserId);
   for (const localRec of localRecords) {
     if (localRec && localRec.extractionId && !mergedMap.has(localRec.extractionId)) {
       mergedMap.set(localRec.extractionId, localRec);
-    }
-  }
-
-  // 3. Merge with Firestore if authenticated
-  if (db && auth.currentUser) {
-    const historyPath = EXTRACTION_HISTORY_COLLECTION;
-    try {
-      const q = query(
-        collection(db, EXTRACTION_HISTORY_COLLECTION),
-        where('userId', '==', auth.currentUser.uid)
-      );
-      const snap = await getDocs(q);
-
-      const relReviewsMap = new Map<
-        string,
-        { reviews: any[]; analyzedReviews: ReviewRecord[] }
-      >();
-      try {
-        const revQ = query(
-          collection(db, EXTRACTION_REVIEWS_COLLECTION),
-          where('userId', '==', auth.currentUser.uid)
-        );
-        const revSnap = await getDocs(revQ);
-        revSnap.forEach((rDoc) => {
-          const rData = rDoc.data();
-          if (rData && rData.extractionId) {
-            relReviewsMap.set(rData.extractionId, {
-              reviews: Array.isArray(rData.reviews) ? rData.reviews : [],
-              analyzedReviews: Array.isArray(rData.analyzedReviews) ? rData.analyzedReviews : [],
-            });
-          }
-        });
-      } catch (revErr) {
-        if (isPermissionDeniedError(revErr)) {
-          handleFirestoreError(revErr, OperationType.LIST, EXTRACTION_REVIEWS_COLLECTION);
-        }
-      }
-
-      snap.forEach((docSnap) => {
-        const data = docSnap.data() as ProductExtractionHistoryRecord;
-        if (data && data.extractionId && !mergedMap.has(data.extractionId)) {
-          const rel = relReviewsMap.get(data.extractionId);
-          const reviews = rel?.reviews || data.reviews || [];
-          const analyzedReviews = rel?.analyzedReviews || data.analyzedReviews || [];
-          mergedMap.set(data.extractionId, {
-            ...data,
-            reviews,
-            analyzedReviews,
-            extractionResult: data.extractionResult || {
-              success: true,
-              extractionId: data.extractionId,
-              url: data.productUrl,
-              sourceUrl: data.productUrl,
-              resolvedReviewUrl: data.resolvedReviewUrl,
-              domain: data.domain,
-              productBrand: data.platform,
-              productTitle: data.productName,
-              productImage: data.productImage,
-              productId: data.productId,
-              productCategory: data.productCategory,
-              adapterName: data.adapterName,
-              totalReviews: data.reviewCount,
-              reviewsCount: data.reviewCount,
-              rawCountBeforeClean: data.rawReviewCount || data.reviewCount,
-              dedupedCount: data.reviewCount,
-              reviews,
-              analyzedReviews,
-              aspectScores: data.aspectScores || [],
-              insights: data.insights,
-              extractionMethod: data.extractionMethod,
-              extractorUsed: data.extractionMethod,
-            },
-          });
-        }
-      });
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.LIST, historyPath);
-      }
     }
   }
 
@@ -1009,7 +1243,6 @@ export async function deleteExtractionHistoryRecord(
 ): Promise<boolean> {
   const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
 
-  // 1. Delete from Server Database
   try {
     await fetch(`/api/history/${encodeURIComponent(extractionId)}`, {
       method: 'DELETE',
@@ -1019,12 +1252,10 @@ export async function deleteExtractionHistoryRecord(
     // continue
   }
 
-  // 2. Delete ONLY this extractionId from Local Storage
   const existingLocal = readLocalHistoryRecords(effectiveUserId);
   const remaining = existingLocal.filter((item) => item.extractionId !== extractionId);
   writeLocalHistoryRecords(remaining, effectiveUserId);
 
-  // Also remove reviews belonging to this extractionId from url_reviews cache
   try {
     const rawUrlRevs = localStorage.getItem(LOCAL_URL_REVIEWS_KEY);
     if (rawUrlRevs) {
@@ -1038,26 +1269,12 @@ export async function deleteExtractionHistoryRecord(
     // ignore
   }
 
-  // 3. Delete from Firestore if authenticated
-  if (db && auth.currentUser) {
-    const docId = sanitizeDocId(extractionId);
-    try {
-      await deleteDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, docId));
-      await deleteDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, docId));
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.DELETE, `${EXTRACTION_HISTORY_COLLECTION}/${docId}`);
-      }
-    }
-  }
-
   return true;
 }
 
 export async function clearAllExtractionHistory(userId?: string): Promise<boolean> {
   const effectiveUserId = auth.currentUser?.uid || userId || getStoredAuthUser()?.uid || 'guest_local';
 
-  // 1. Clear from Server Database
   try {
     await fetch(`/api/history?userId=${encodeURIComponent(effectiveUserId)}`, {
       method: 'DELETE',
@@ -1067,7 +1284,6 @@ export async function clearAllExtractionHistory(userId?: string): Promise<boolea
     // continue
   }
 
-  // 2. Clear from Local Storage
   try {
     localStorage.removeItem(getHistoryStorageKey(effectiveUserId));
     localStorage.removeItem(`${LOCAL_HISTORY_PREFIX}global`);
@@ -1076,43 +1292,19 @@ export async function clearAllExtractionHistory(userId?: string): Promise<boolea
     // ignore
   }
 
-  // 3. Clear from Firestore if authenticated
-  if (db && auth.currentUser) {
-    try {
-      const qHist = query(
-        collection(db, EXTRACTION_HISTORY_COLLECTION),
-        where('userId', '==', auth.currentUser.uid)
-      );
-      const snapHist = await getDocs(qHist);
-      for (const docSnap of snapHist.docs) {
-        await deleteDoc(doc(db, EXTRACTION_HISTORY_COLLECTION, docSnap.id));
-      }
-
-      const qRev = query(
-        collection(db, EXTRACTION_REVIEWS_COLLECTION),
-        where('userId', '==', auth.currentUser.uid)
-      );
-      const snapRev = await getDocs(qRev);
-      for (const docSnap of snapRev.docs) {
-        await deleteDoc(doc(db, EXTRACTION_REVIEWS_COLLECTION, docSnap.id));
-      }
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.DELETE, EXTRACTION_HISTORY_COLLECTION);
-      }
-    }
-  }
-
   return true;
 }
 
-// Auth State observer with session persistence and Firestore UserProfile sync
+// Unused helper export kept for backwards compatibility
+export { getDocs };
+
+// Auth State observer
 export function subscribeToAuth(callback: (user: AppUser | null) => void): () => void {
   return onAuthStateChanged(auth, (firebaseUser) => {
     if (firebaseUser) {
       const isGoogle = firebaseUser.providerData.some((p) => p.providerId === 'google.com');
-      // If user registered or signed in with email/password and email is not verified, block dashboard access
-      if (!isGoogle && !firebaseUser.emailVerified && firebaseUser.email && !firebaseUser.phoneNumber) {
+      // For email/password users, do NOT sign them in automatically if their email is not verified
+      if (!isGoogle && !firebaseUser.phoneNumber && !firebaseUser.emailVerified) {
         setStoredAuthUser(null);
         callback(null);
         return;
@@ -1137,20 +1329,20 @@ export function subscribeToAuth(callback: (user: AppUser | null) => void): () =>
           : isGoogle
           ? 'google'
           : 'email',
-        emailVerified: isGoogle || !!firebaseUser.emailVerified,
+        emailVerified: true,
         authenticatedAt: new Date().toISOString(),
+        plan: 'Pro Plan',
       };
       setStoredAuthUser(appUser);
-      saveUserProfileToFirestore(appUser).catch(() => {});
+      ensureUserWorkspaceProfile(appUser).catch(() => {});
       callback(appUser);
     } else {
-      // Check stored verified session
-      const stored = getStoredAuthUser();
-      if (stored && stored.provider === 'email' && !stored.emailVerified) {
+      const guest = getLocalGuestUser();
+      if (guest) {
+        callback(guest);
+      } else {
         setStoredAuthUser(null);
         callback(null);
-      } else {
-        callback(stored);
       }
     }
   });

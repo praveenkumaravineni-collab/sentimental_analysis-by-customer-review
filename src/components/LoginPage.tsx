@@ -84,10 +84,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
       setStoredAuthUser(appUser);
       setVerifiedSuccess(true);
       setSuccessMessage(`Signed in as ${appUser.displayName}! Redirecting to dashboard...`);
-
-      setTimeout(() => {
-        onLoginSuccess(appUser);
-      }, 500);
+      onLoginSuccess(appUser);
     } catch (err: any) {
       console.warn('[Firebase Auth] Google Sign-In notice:', err?.code || err?.message);
       if (err?.code === 'auth/popup-closed-by-user') {
@@ -96,6 +93,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
         // Ignored or dismissed
       } else if (err?.code === 'auth/popup-blocked') {
         setErrorMessage('Popup blocked by browser. Please allow popups for this site and try again.');
+      } else if (err?.code === 'auth/unauthorized-domain') {
+        setErrorMessage(
+          `Domain not authorized in Firebase Console: Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (err?.code === 'auth/operation-not-allowed') {
+        setErrorMessage(
+          'Google Sign-In is not enabled yet. Enable Google under Firebase Console → Authentication → Sign-in method.'
+        );
       } else if (err?.code === 'auth/account-exists-with-different-credential') {
         setErrorMessage('An account already exists with the same email using a different sign-in method.');
       } else {
@@ -138,7 +143,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
         await sendEmailVerification(pendingUserRef.current);
         setResendFeedback(`A fresh verification email has been sent to ${unverifiedEmail}.`);
       } else {
-        // If user reference is not in memory, user can click Login to re-authenticate and trigger resend
         setResendFeedback(`Please click Login and enter your password to resend a verification email.`);
       }
     } catch (err: any) {
@@ -161,12 +165,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !cleanEmail.includes('@')) {
-      setErrorMessage(isSignUp ? 'Please enter a valid email address.' : 'Email or password is incorrect');
+      setErrorMessage(isSignUp ? 'Please enter a valid email address' : 'Email or password is incorrect');
       return;
     }
 
     if (!password) {
-      setErrorMessage(isSignUp ? 'Please enter a password.' : 'Email or password is incorrect');
+      setErrorMessage(isSignUp ? 'Please enter a password' : 'Email or password is incorrect');
       return;
     }
 
@@ -175,10 +179,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
     if (isSignUp) {
       // -------------------------------------------------------------
       // SIGN UP FLOW:
-      // - Register with Firebase Auth
+      // - Register with Firebase Auth (createUserWithEmailAndPassword)
       // - Do NOT sign them in automatically
-      // - Send verification email
-      // - Show verification screen
+      // - Send a verification email via sendEmailVerification
+      // - Show verification screen with:
+      //   “We have sent you a verification email to [user email]. Please verify it and log in.”
       // -------------------------------------------------------------
       try {
         if (password.length < 6) {
@@ -194,29 +199,32 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
         // 1. Send verification email via Firebase Authentication
         try {
           await sendEmailVerification(fbUser);
-        } catch (emailErr) {
-          console.warn('[Firebase Auth] sendEmailVerification notice:', emailErr);
+        } catch (verErr) {
+          console.warn('[Firebase Auth] sendEmailVerification notice:', verErr);
         }
 
-        // 2. Do not sign them in automatically — sign out from Firebase client
+        // 2. Do NOT sign them in automatically — sign out immediately
         await fbSignOut(auth);
         setStoredAuthUser(null);
 
-        // 3. Show verification screen with user email
-        setUnverifiedEmail(cleanEmail);
+        // 3. Show the verification screen with the user's email and Login button
+        setUnverifiedEmail(fbUser.email || cleanEmail);
         setShowVerificationScreen(true);
         setPassword('');
       } catch (err: any) {
         console.warn('[Firebase Auth] Sign up notice:', err?.code || err?.message);
-        // Requirement: If the email already exists, show: "User already exists. Please sign in"
-        if (err?.code === 'auth/email-already-in-use') {
+        const code = String(err?.code || '');
+        const msg = String(err?.message || '');
+        if (code === 'auth/email-already-in-use' || msg.includes('EMAIL_EXISTS')) {
           setErrorMessage('User already exists. Please sign in');
-        } else if (err?.code === 'auth/weak-password') {
+        } else if (code === 'auth/weak-password' || msg.includes('WEAK_PASSWORD')) {
           setErrorMessage('Password should be at least 6 characters');
-        } else if (err?.code === 'auth/invalid-email') {
+        } else if (code === 'auth/invalid-email' || msg.includes('INVALID_EMAIL')) {
           setErrorMessage('Please enter a valid email address');
+        } else if (code === 'auth/operation-not-allowed') {
+          setErrorMessage('Email/Password sign-in is not enabled in your Firebase Console.');
         } else {
-          setErrorMessage(err?.message || 'Failed to create account. Please try again.');
+          setErrorMessage('Unable to create account. Please verify your email and password.');
         }
       } finally {
         setLoading(false);
@@ -224,38 +232,38 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
     } else {
       // -------------------------------------------------------------
       // SIGN IN FLOW:
-      // - Authenticate with Firebase Auth
-      // - If email is NOT verified, block access and show verification screen
-      // - If verified, redirect to dashboard
+      // - Authenticate with Firebase Auth (signInWithEmailAndPassword)
+      // - If email is NOT verified, block access and show the same verification screen
+      // - If verified, redirect immediately to the dashboard
       // -------------------------------------------------------------
       try {
         const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
         const fbUser = credential.user;
 
-        // Check email verification status
+        try {
+          await fbUser.reload();
+        } catch {
+          // ignore reload notice and check current emailVerified status
+        }
+
         if (!fbUser.emailVerified) {
           pendingUserRef.current = fbUser;
 
-          // Send verification email again if not yet verified
           try {
             await sendEmailVerification(fbUser);
           } catch (verErr) {
             console.warn('[Firebase Auth] sendEmailVerification on unverified login notice:', verErr);
           }
 
-          // Block access and sign out
           await fbSignOut(auth);
           setStoredAuthUser(null);
 
-          // Show the verification screen
-          setUnverifiedEmail(cleanEmail);
+          setUnverifiedEmail(fbUser.email || cleanEmail);
           setShowVerificationScreen(true);
           setPassword('');
-          setLoading(false);
           return;
         }
 
-        // Email is verified: Proceed to Dashboard
         const appUser: AppUser = {
           uid: fbUser.uid,
           displayName: fbUser.displayName || cleanEmail.split('@')[0] || 'User',
@@ -269,26 +277,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, theme = 'd
         setStoredAuthUser(appUser);
         setVerifiedSuccess(true);
         setSuccessMessage('Sign in successful! Redirecting to dashboard...');
-
-        setTimeout(() => {
-          onLoginSuccess(appUser);
-        }, 500);
+        onLoginSuccess(appUser);
       } catch (err: any) {
         console.warn('[Firebase Auth] Sign in notice:', err?.code || err?.message);
-        // Requirement: If credentials are incorrect, show: "Email or password is incorrect"
-        if (
-          err?.code === 'auth/invalid-credential' ||
-          err?.code === 'auth/wrong-password' ||
-          err?.code === 'auth/user-not-found' ||
-          err?.code === 'auth/invalid-login-credentials' ||
-          err?.code === 'auth/invalid-email'
-        ) {
-          setErrorMessage('Email or password is incorrect');
-        } else if (err?.code === 'auth/too-many-requests') {
-          setErrorMessage('Too many failed attempts. Please try again in a few minutes.');
-        } else {
-          setErrorMessage('Email or password is incorrect');
-        }
+        setErrorMessage('Email or password is incorrect');
       } finally {
         setLoading(false);
       }
